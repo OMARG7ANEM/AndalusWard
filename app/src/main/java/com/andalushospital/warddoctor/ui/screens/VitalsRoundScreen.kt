@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Calculate
@@ -25,15 +28,20 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import com.andalushospital.warddoctor.ui.i18n.L10n
+import com.andalushospital.warddoctor.ui.i18n.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -45,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.andalushospital.warddoctor.data.model.CareStatus
@@ -64,8 +73,9 @@ import com.andalushospital.warddoctor.ui.theme.ClinicalPalette
 
 /**
  * Fast Room-to-Room Vitals Rounding Screen (PixelPlayer Material 3 Expressive layout):
- * Harmonious top canvas + rounded workspace sheet + custom threshold alert awareness + Save & Next Room.
+ * Harmonious top canvas + rounded workspace sheet + customizable interval (default 4h) + Save & Next Room.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VitalsRoundScreen(
     viewModel: WardViewModel,
@@ -77,12 +87,15 @@ fun VitalsRoundScreen(
     val activeFloor by viewModel.activeFloor.collectAsState()
     val charts by viewModel.activeFloorCharts.collectAsState()
     val thresholds = prefs.vitalThresholds
+    val ar = L10n.isArabic
 
     var sortDueFirst by remember { mutableStateOf(true) }
     var activeVitalIndex by remember { mutableStateOf<Int?>(null) }
+    var showIntervalDialog by remember { mutableStateOf(false) }
 
     val now = System.currentTimeMillis()
-    val fourHoursMs = 4 * 3_600_000L
+    val intervalHours = prefs.vitalsIntervalHours.coerceIn(1, 24)
+    val intervalMs = intervalHours * 3_600_000L
 
     val orderedCharts = remember(charts, sortDueFirst) {
         if (sortDueFirst) {
@@ -98,7 +111,7 @@ fun VitalsRoundScreen(
 
     val checkedRecentlyCount = orderedCharts.count {
         val last = it.latestVital?.recordedAt ?: 0L
-        (now - last) < fourHoursMs
+        (now - last) < intervalMs
     }
     val progress = if (orderedCharts.isEmpty()) 0f else checkedRecentlyCount.toFloat() / orderedCharts.size.toFloat()
 
@@ -123,7 +136,7 @@ fun VitalsRoundScreen(
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = "${activeFloor.title} • $checkedRecentlyCount/${orderedCharts.size} checked (last 4h)",
+                    text = "${activeFloor.title} • $checkedRecentlyCount/${orderedCharts.size} checked (last ${intervalHours}h)",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -178,35 +191,60 @@ fun VitalsRoundScreen(
                     subtitle = "Admit patients or switch floors to start your vitals round."
                 )
             } else {
-                // Sheet Toolbar: Start Round Expressive Pill
+                // Sheet Toolbar: Start Round + 1-Tap Customizable Interval Pill (default 4h)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Surface(
                         onClick = { activeVitalIndex = 0 },
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "Start Room-by-Room Round",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = { showIntervalDialog = true },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.height(44.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 18.dp)
+                            modifier = Modifier.padding(horizontal = 12.dp)
                         ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Start Room-by-Room Round", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (ar) "كل ${intervalHours}س ▾" else "Every ${intervalHours}h ▾",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
                         }
                     }
-                    Text(
-                        text = "${orderedCharts.size} rooms",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
 
                 LazyColumn(
@@ -214,11 +252,11 @@ fun VitalsRoundScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    itemsIndexed(orderedCharts, key = { _, c -> c.patient.id }) { idx, chart ->
+                    itemsIndexed(orderedCharts, key = { _, c -> c.patient.id }, contentType = { _, _ -> "vitals_card" }) { idx, chart ->
                         val p = chart.patient
                         val v = chart.latestVital
-                        val alertReport = VitalAlertEvaluator.evaluate(v, thresholds)
-                        val isFresh = v != null && (now - v.recordedAt) < fourHoursMs
+                        val alertReport = remember(v, thresholds) { VitalAlertEvaluator.evaluate(v, thresholds) }
+                        val isFresh = v != null && (now - v.recordedAt) < intervalMs
 
                         Card(
                             onClick = { activeVitalIndex = idx },
@@ -249,7 +287,7 @@ fun VitalsRoundScreen(
                                             containerColor = if (alertReport.hasAlert) ClinicalPalette.criticalBg else MaterialTheme.colorScheme.primaryContainer,
                                             contentColor = if (alertReport.hasAlert) ClinicalPalette.criticalFg else MaterialTheme.colorScheme.onPrimaryContainer
                                         )
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                             Text(
                                                 p.fullName,
                                                 style = MaterialTheme.typography.titleSmall,
@@ -257,6 +295,26 @@ fun VitalsRoundScreen(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                            if (p.attendingDoctorName.isNotBlank()) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.Badge,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(13.dp),
+                                                        tint = MaterialTheme.colorScheme.primary
+                                                    )
+                                                    Text(
+                                                        p.attendingDoctorName,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        maxLines = 2
+                                                    )
+                                                }
+                                            }
                                             Text(
                                                 "${chart.displaySpecialty} • ${p.primaryDiagnosis}",
                                                 style = MaterialTheme.typography.bodySmall,
@@ -346,6 +404,69 @@ fun VitalsRoundScreen(
                 viewModel.recordVital(vital, showToast = false)
                 activeVitalIndex = currentIdx + 1
             } else null
+        )
+    }
+
+    if (showIntervalDialog) {
+        var customHoursText by remember(intervalHours) { mutableStateOf(intervalHours.toString()) }
+        AlertDialog(
+            onDismissRequest = { showIntervalDialog = false },
+            title = {
+                Text(
+                    if (ar) "فترة قياس العلامات الحيوية" else "Vitals Round Interval",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        if (ar) "الافتراضي في مستشفى الأندلس كل 4 ساعات، وتقدر تخصصها حسب الحالة أو الدور:"
+                        else "Default at Al-Andalus Hospital is every 4 hours. Customize as needed:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(1, 2, 3, 4, 6, 8, 12).forEach { hrs ->
+                            FilterChip(
+                                selected = customHoursText.toIntOrNull() == hrs,
+                                onClick = {
+                                    viewModel.setVitalsIntervalHours(hrs)
+                                    showIntervalDialog = false
+                                },
+                                label = {
+                                    Text(
+                                        if (ar) {
+                                            if (hrs == 4) "كل 4 س (الأندلس)" else "كل $hrs س"
+                                        } else {
+                                            if (hrs == 4) "4h (Al-Andalus)" else "${hrs}h"
+                                        }
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = customHoursText,
+                        onValueChange = { customHoursText = it.filter { c -> c.isDigit() }.take(2) },
+                        label = { Text(if (ar) "أو اكتب عدد ساعات مخصص (1–24)" else "Or custom hours (1–24)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = (customHoursText.toIntOrNull() ?: 0) in 1..24,
+                    onClick = {
+                        customHoursText.toIntOrNull()?.let { viewModel.setVitalsIntervalHours(it) }
+                        showIntervalDialog = false
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showIntervalDialog = false }) { Text("Cancel") }
+            }
         )
     }
 }

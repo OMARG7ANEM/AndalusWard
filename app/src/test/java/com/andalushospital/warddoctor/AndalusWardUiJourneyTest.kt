@@ -28,10 +28,10 @@ import java.io.FileOutputStream
 
 /**
  * Automated Hands-On User Journey & Visual Screenshot Test:
- * Launches the real MainActivity with full Room DB + Al-Andalus demo dataset,
- * walks through every core ward doctor workflow (Floor Board, Room Grid, Filter Sheet,
- * Patient Chart + Tabs, Vitals Round, Ward Calculators, Ward Radar, Handover, Settings, Dark & Light modes),
- * asserts zero crashes, and renders full-resolution PNG screenshots when ANDALUS_SHOT_DIR is set.
+ * Exercises BOTH Arabic RTL (default) AND English LTR flows across every ward screen,
+ * verifying the simplified 4-tab Patient Chart, Per-Patient To-Do, full Attending Doctor names,
+ * Vitals Dialog, On-Call Team Sheet, Clinical AI Hub, Ward Radar, Handover, and Settings.
+ * Renders full-resolution PNG screenshots when ANDALUS_SHOT_DIR is set.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -55,6 +55,25 @@ class AndalusWardUiJourneyTest {
             val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
             rootView.draw(canvas)
+            // Also draw any open Dialog / ModalBottomSheet window composited on top
+            runCatching {
+                val wmGlobalClass = Class.forName("android.view.WindowManagerGlobal")
+                val wmInstance = wmGlobalClass.getMethod("getInstance").invoke(null)
+                val viewsField = wmGlobalClass.getDeclaredField("mViews").apply { isAccessible = true }
+                @Suppress("UNCHECKED_CAST")
+                val allViews = (viewsField.get(wmInstance) as? List<View>).orEmpty()
+                val loc = IntArray(2)
+                for (v in allViews) {
+                    if (v !== rootView && v.visibility == View.VISIBLE && v.width > 0 && v.height > 0) {
+                        canvas.drawColor(0x88000000.toInt())
+                        v.getLocationOnScreen(loc)
+                        canvas.save()
+                        canvas.translate(loc[0].toFloat(), loc[1].toFloat())
+                        v.draw(canvas)
+                        canvas.restore()
+                    }
+                }
+            }
             FileOutputStream(File(outDir, "$name.png")).use { fos ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 95, fos)
             }
@@ -70,114 +89,167 @@ class AndalusWardUiJourneyTest {
     }
 
     @Test
-    fun fullWardDoctorUserJourney_darkWarmPixelAndLightModes() {
+    fun fullWardDoctorUserJourney_arabicRtlAndEnglishModes() {
         val vm = ViewModelProvider(composeRule.activity)[WardViewModel::class.java]
         vm.setColorPalette(ColorPalettePref.WARM_ESPRESSO)
         vm.setThemeMode(ThemeModePref.DARK)
+        vm.setAppLanguage("ar")
 
         waitUntilDemoLoaded()
         composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
 
-        // 1. Floor Board (Dark - Warm Pixel)
-        assertTrue(composeRule.onAllNodesWithText("5th Floor").fetchSemanticsNodes().isNotEmpty())
-        assertTrue(composeRule.onAllNodesWithText("AI Voice / Scan").fetchSemanticsNodes().isNotEmpty())
-        captureScreen("01_floor_board_dark")
+        // ==================== PART A: ARABIC RTL (DEFAULT) JOURNEY ====================
+        // 1. Arabic Floor Board (Doctor name visible in full!)
+        assertTrue(composeRule.onAllNodesWithText("الدور الخامس").fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Dr. Khaled Nasser", substring = true).fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_01_floor_board_dark")
 
-        // 2. Toggle Room Grid Map & inspect Room 505 OB/GYN Chart (Rh-, LMP->GA/EDD, OB History!)
+        // 2. Room Grid Map (Doctor name visible on tiles!)
         composeRule.onNodeWithContentDescription("Switch List / Room Map").performClick()
         composeRule.waitForIdle()
-        captureScreen("02_room_grid_dark")
+        captureScreen("ar_02_room_grid_dark")
 
-        // Tap Room 505 (OB/GYN demo patient with O- Rh Negative + GA/EDD + Gravida/CS)
+        // Back to list view
+        composeRule.onNodeWithContentDescription("Switch List / Room Map").performClick()
+        composeRule.waitForIdle()
+
+        // 3. Open Room 501 Patient Chart -> default "المطلوب" (Per-Patient To-Do!) + 4 clear tabs
+        composeRule.onNode(hasText("501", substring = false)).performClick()
+        composeRule.waitUntil(timeoutMillis = 8_000) {
+            composeRule.onAllNodesWithText("قائمة المطلوب لهذا المريض", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("Dr. Khaled Nasser", substring = true).fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_03_patient_todo_dark")
+
+        // Open Acuity Guide Dialog (explains Stable vs Watch/تحت الملاحظة vs Critical!)
+        composeRule.onNode(hasText("حرج ▾", substring = false)).performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("تحت الملاحظة (Watch)", substring = true).fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_03b_acuity_guide_dark")
+        composeRule.onNodeWithText("تم").performClick()
+        composeRule.waitForIdle()
+
+        // Tap "بلّغ" category in 1-tap quick-add and capture
+        composeRule.onNode(hasText("بلّغ", substring = false)).performClick()
+        composeRule.waitForIdle()
+        captureScreen("ar_04_patient_todo_report_dark")
+
+        // Tab 2: العلاج (Meds & Orders)
+        composeRule.onNode(hasText("العلاج (", substring = true)).performClick()
+        composeRule.waitForIdle()
+        captureScreen("ar_05_patient_meds_orders_dark")
+
+        // Tab 3: العلامات (Vitals & Log)
+        composeRule.onNode(hasText("العلامات (", substring = true)).performClick()
+        composeRule.waitForIdle()
+        captureScreen("ar_06_patient_vitals_log_dark")
+
+        // Tab 4: الملف / OR
+        composeRule.onNode(hasText("الملف / OR", substring = true)).performClick()
+        composeRule.waitForIdle()
+        captureScreen("ar_07_patient_chart_or_dark")
+
+        // Back to Floor Board
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.waitForIdle()
+
+        // 4. Vitals Round (Arabic) + Ward Calculators Sheet (OB/EDD with Calendar Picker!)
+        composeRule.onNode(navTabMatcher("العلامات")).performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("لفة العلامات الحيوية").fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_08_vitals_round_dark")
+
+        composeRule.onNodeWithContentDescription("Ward Calculators").performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("أدوات طبيب الدور").fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_13b_calculators_ob_calendar_dark")
+        composeRule.onNodeWithText("تم").performClick()
+        composeRule.waitForIdle()
+
+        // 5. Ward Radar / To-Do (Arabic)
+        composeRule.onNode(navTabMatcher("المهام")).performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("رادار الدور").fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_09_ward_radar_dark")
+
+        // 6. Handover & Calculators (Arabic)
+        composeRule.onNode(navTabMatcher("التسليم")).performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("استلام تسليم الشيفت").fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_10_handover_dark")
+
+        // 7. Settings (Arabic — Language toggle at top + AI Setup!)
+        composeRule.onNodeWithContentDescription("Settings").performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("App Language • لغة التطبيق", substring = true).fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_11_settings_dark")
+
+        // 8. Open Clinical AI Paper Scan tab from Floor Board (Arabic)
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(navTabMatcher("الدور")).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("صوت / مسح بالـAI").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("مسح الورق").performClick()
+        composeRule.waitForIdle()
+        captureScreen("ar_12_ai_paper_scan_dark")
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.waitForIdle()
+
+        // 9. Open On-Call Team Sheet (Arabic)
+        composeRule.onNodeWithContentDescription("On-Call Residents & Consultants").performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("فريق النوبتجية النهارده").fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_13_oncall_team_dark")
+        composeRule.onNodeWithText("تم").performClick()
+        composeRule.waitForIdle()
+
+        // 11. Open Admit Patient Dialog (Arabic)
+        composeRule.onNodeWithContentDescription("Admit Patient").performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("دخول مريض", substring = true).fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_14_admit_dialog_dark")
+        composeRule.onNodeWithText("إلغاء").performClick()
+        composeRule.waitForIdle()
+
+        // 12. Open Quick Vitals Dialog from Vitals Round (Arabic)
+        composeRule.onNode(navTabMatcher("العلامات")).performClick()
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithText("تسجيل العلامات")[0].performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("الضغط الانقباضي").fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_15_quick_vitals_dialog_dark")
+        composeRule.onNodeWithText("إلغاء").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(navTabMatcher("الدور")).performClick()
+        composeRule.waitForIdle()
+
+        // ==================== PART B: ENGLISH LTR + LIGHT MODE VERIFICATION ====================
+        vm.setAppLanguage("en")
+        vm.setColorPalette(ColorPalettePref.CLINICAL_TEAL)
+        vm.setThemeMode(ThemeModePref.LIGHT)
+        composeRule.waitUntil(timeoutMillis = 8_000) {
+            composeRule.onAllNodesWithText("5th Floor").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("AI Voice / Scan").fetchSemanticsNodes().isNotEmpty())
+        captureScreen("en_01_floor_board_light")
+
+        // Verify Room 505 OB/GYN Chart in English 4-tab layout
+        composeRule.onNodeWithContentDescription("Switch List / Room Map").performClick()
+        composeRule.waitForIdle()
         composeRule.onNode(hasText("505", substring = false)).performClick()
         composeRule.waitUntil(timeoutMillis = 8_000) {
-            composeRule.onAllNodesWithText("Room 505", substring = true).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Patient To-Do List", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.waitForIdle()
         composeRule.onNode(hasText("Chart / OR", substring = true)).performClick()
         composeRule.waitForIdle()
         assertTrue(composeRule.onAllNodesWithText("OB / GYN", substring = true).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeRule.onAllNodesWithText("Rh NEGATIVE", substring = true).fetchSemanticsNodes().isNotEmpty())
-        captureScreen("13_obgyn_chart_dark")
-        composeRule.onNodeWithContentDescription("Back").performClick()
-        composeRule.waitForIdle()
-
-        // Back to List view
-        composeRule.onNodeWithContentDescription("Switch List / Room Map").performClick()
-        composeRule.waitForIdle()
-
-        // 3. Open Patient Chart (Room 501) and walk through all tabs
-        composeRule.onNode(hasText("501", substring = false)).performClick()
-        composeRule.waitUntil(timeoutMillis = 8_000) {
-            composeRule.onAllNodesWithText("Room 501", substring = true).fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.waitForIdle()
-        assertTrue(composeRule.onAllNodesWithText("WhatsApp Dr").fetchSemanticsNodes().isNotEmpty())
-        captureScreen("04_patient_chart_timeline_dark")
-
-        composeRule.onNode(hasText("Vitals (", substring = true)).performClick()
-        composeRule.waitForIdle()
-        captureScreen("05_patient_chart_vitals_dark")
-
-        composeRule.onNode(hasText("Sheets (", substring = true)).performClick()
-        composeRule.waitForIdle()
-        captureScreen("06_patient_chart_sheets_dark")
-
-        composeRule.onNode(hasText("Orders (", substring = true)).performClick()
-        composeRule.waitForIdle()
-
-        composeRule.onNode(hasText("Chart / OR", substring = true)).performClick()
-        composeRule.waitForIdle()
-
-        // Go Back to Floor Board
-        composeRule.onNodeWithContentDescription("Back").performClick()
-        composeRule.waitForIdle()
-
-        // 4. Switch to Vitals Round Bottom Tab (disambiguated by Role.Tab!)
-        composeRule.onNode(navTabMatcher("Vitals")).performClick()
-        composeRule.waitForIdle()
-        assertTrue(composeRule.onAllNodesWithText("Vitals Round").fetchSemanticsNodes().isNotEmpty())
-        captureScreen("07_vitals_round_dark")
-
-        // 5. Switch to To-Do / Ward Radar Bottom Tab
-        composeRule.onNode(navTabMatcher("To-Do")).performClick()
-        composeRule.waitForIdle()
-        assertTrue(composeRule.onAllNodesWithText("Ward Radar").fetchSemanticsNodes().isNotEmpty())
-        captureScreen("08_ward_radar_dark")
-
-        composeRule.onNode(hasText("Paper (", substring = true)).performClick()
-        composeRule.waitForIdle()
-        captureScreen("09_paper_radar_dark")
-
-        // 6. Switch to Handover Bottom Tab & launch Ward Calculators Sheet
-        composeRule.onNode(navTabMatcher("Handover")).performClick()
-        composeRule.waitForIdle()
-        assertTrue(composeRule.onAllNodesWithText("Receive Shift Handover").fetchSemanticsNodes().isNotEmpty())
-        assertTrue(composeRule.onAllNodesWithText("Ward Calculators & 3 AM Protocols").fetchSemanticsNodes().isNotEmpty())
-        captureScreen("10_handover_dark")
-
-        composeRule.onNodeWithText("Ward Calculators & 3 AM Protocols").performClick()
-        composeRule.waitForIdle()
-        assertTrue(composeRule.onAllNodesWithText("OB / EDD", substring = true).fetchSemanticsNodes().isNotEmpty())
-        captureScreen("14_ward_calculators_dark")
-        composeRule.onNodeWithText("Done").performClick()
-        composeRule.waitForIdle()
-
-        // 7. Open Settings & verify AI Setup + Appearance Palettes
-        composeRule.onNodeWithContentDescription("Settings").performClick()
-        composeRule.waitForIdle()
-        assertTrue(composeRule.onAllNodesWithText("Clinical AI Setup", substring = true).fetchSemanticsNodes().isNotEmpty())
-        captureScreen("11_settings_dark")
-
-        // 8. Switch to Light Mode (Clinical Teal) and capture Floor Board in Light Mode!
-        vm.setColorPalette(ColorPalettePref.CLINICAL_TEAL)
-        vm.setThemeMode(ThemeModePref.LIGHT)
-        composeRule.onNodeWithContentDescription("Back").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNode(navTabMatcher("Floor")).performClick()
-        composeRule.mainClock.advanceTimeBy(500)
-        composeRule.waitForIdle()
-        captureScreen("12_floor_board_light")
+        captureScreen("en_02_obgyn_chart_light")
     }
 }

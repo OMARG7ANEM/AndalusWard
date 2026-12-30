@@ -1,11 +1,16 @@
 package com.andalushospital.warddoctor.ai
 
+import android.content.ClipData
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -77,14 +82,28 @@ class VoiceRecorderHelper(private val context: Context) {
 }
 
 /**
- * Prepares high-clarity JPEG images from Camera or Gallery URIs for handwritten paper sheet OCR.
- * Preserves sharp ink detail (up to 2048px longest edge, JPEG quality 88) while preventing OOM.
+ * OEM-safe TakePicture contract (prevents Xiaomi/MIUI/HyperOS & Android 11+ URI permission crashes):
+ * attaches ClipData + explicit READ/WRITE URI grant flags so every camera app can write to our FileProvider URI.
+ */
+class SafeTakePictureContract : ActivityResultContracts.TakePicture() {
+    override fun createIntent(context: Context, input: Uri): Intent {
+        return super.createIntent(context, input).apply {
+            clipData = ClipData.newRawUri("scan", input)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+    }
+}
+
+/**
+ * Prepares high-clarity upright JPEG images from Camera or Gallery URIs for handwritten paper sheet OCR.
+ * Applies EXIF rotation (so rotated hospital sheets arrive upright) while keeping upload fast & OOM-safe.
  */
 object ImagePrepHelper {
 
     fun createCameraCaptureUri(context: Context): Uri {
         val dir = File(context.cacheDir, "ai_scans").apply { mkdirs() }
         val file = File(dir, "sheet_${System.currentTimeMillis()}.jpg")
+        runCatching { if (!file.exists()) file.createNewFile() }
         return FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
@@ -92,8 +111,10 @@ object ImagePrepHelper {
         )
     }
 
-    fun uriToHighClarityJpeg(context: Context, uri: Uri, maxEdgePx: Int = 2048): ByteArray? {
+    fun uriToHighClarityJpeg(context: Context, uri: Uri, maxEdgePx: Int = 1440): ByteArray? {
         return runCatching {
+            val exifRotation = readExifRotationDegrees(context, uri)
+
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use {
                 BitmapFactory.decodeStream(it, null, boundsOpts)
@@ -113,7 +134,7 @@ object ImagePrepHelper {
             } ?: return null
 
             val maxDim = maxOf(decoded.width, decoded.height)
-            val finalBitmap = if (maxDim > maxEdgePx) {
+            val scaled = if (maxDim > maxEdgePx) {
                 val scale = maxEdgePx.toFloat() / maxDim.toFloat()
                 Bitmap.createScaledBitmap(
                     decoded,
@@ -125,10 +146,32 @@ object ImagePrepHelper {
                 decoded
             }
 
+            val finalBitmap = if (exifRotation != 0f) {
+                val matrix = Matrix().apply { postRotate(exifRotation) }
+                Bitmap.createBitmap(scaled, 0, 0, scaled.width, scaled.height, matrix, true)
+                    .also { if (it !== scaled) scaled.recycle() }
+            } else {
+                scaled
+            }
+
             val out = ByteArrayOutputStream()
-            finalBitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
+            finalBitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)
             finalBitmap.recycle()
             out.toByteArray()
         }.getOrNull()
+    }
+
+    private fun readExifRotationDegrees(context: Context, uri: Uri): Float {
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val exif = ExifInterface(stream)
+                when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+            } ?: 0f
+        }.getOrDefault(0f)
     }
 }

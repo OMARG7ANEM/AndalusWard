@@ -15,15 +15,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.andalushospital.warddoctor.ui.i18n.L10n
+import com.andalushospital.warddoctor.ui.i18n.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,21 +39,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.andalushospital.warddoctor.ui.components.ClinicalPill
 import com.andalushospital.warddoctor.ui.components.ExpressiveConnectedToggleRow
+import com.andalushospital.warddoctor.ui.components.openLmpDatePicker
 import com.andalushospital.warddoctor.ui.theme.CardExpressiveShape
 import com.andalushospital.warddoctor.ui.theme.ClinicalPalette
 import kotlin.math.roundToInt
 
 /**
  * 100% Offline Bedside Ward Doctor Clinical Calculators & 3 AM Quick Reference:
- * 1) IV Drip & Infusion Rate (mL/hr, Macro 20 gtt/min, Micro 60 gtt/min, Blood 15 gtt/min)
- * 2) MAP, Corrected Calcium, Corrected Sodium (DKA/Hyperglycemia), & Anion Gap
- * 3) Renal CrCl (Cockcroft-Gault) with dosing safety cues
- * 4) Ward Emergency & Transfusion Quick Reference
+ * 1) OB/GYN Gestational Age (GA) & EDD with native Calendar Picker
+ * 2) IV Drip & Infusion Rate (mL/hr, Macro 20 gtt/min, Micro 60 gtt/min, Blood 15 gtt/min)
+ * 3) MAP, Corrected Calcium, Corrected Sodium (DKA/Hyperglycemia), & Anion Gap
+ * 4) Renal CrCl (Cockcroft-Gault) with dosing safety cues
+ * 5) Ward Emergency & Transfusion Quick Reference
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -55,6 +64,7 @@ fun WardCalculatorsSheet(
     onDismiss: () -> Unit
 ) {
     var activeTab by remember { mutableIntStateOf(0) }
+    val ar = L10n.isArabic
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -66,7 +76,7 @@ fun WardCalculatorsSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 680.dp)
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -94,7 +104,8 @@ fun WardCalculatorsSheet(
             }
 
             ExpressiveConnectedToggleRow(
-                labels = listOf("OB / EDD", "IV Drip", "Labs", "CrCl", "Guide"),
+                labels = if (ar) listOf("حمل", "محاليل", "معامل", "كلى", "دليل")
+                else listOf("OB/EDD", "IV Drip", "Labs", "CrCl", "Guide"),
                 selectedIndex = activeTab,
                 onSelect = { activeTab = it }
             )
@@ -119,6 +130,8 @@ fun WardCalculatorsSheet(
 
 @Composable
 private fun ObGynCalculatorSection() {
+    val context = LocalContext.current
+    val ar = L10n.isArabic
     var lmpInput by remember { mutableStateOf(com.andalushospital.warddoctor.domain.ObstetricCalculator.defaultLmpWeeksAgo(36, 3)) }
     val calc = remember(lmpInput) { com.andalushospital.warddoctor.domain.ObstetricCalculator.calculate(lmpInput) }
 
@@ -142,10 +155,31 @@ private fun ObGynCalculatorSection() {
                 onValueChange = { lmpInput = it },
                 label = { Text("LMP Date (DD/MM/YYYY or YYYY-MM-DD)") },
                 placeholder = { Text("e.g. 15/04/2026 or 2026-04-15") },
+                trailingIcon = {
+                    IconButton(onClick = { openLmpDatePicker(context, lmpInput) { lmpInput = it } }) {
+                        Icon(
+                            Icons.Rounded.CalendarMonth,
+                            contentDescription = "Pick from Calendar",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                },
                 shape = RoundedCornerShape(16.dp),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+            FilledTonalButton(
+                onClick = { openLmpDatePicker(context, lmpInput) { lmpInput = it } },
+                shape = CircleShape,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.CalendarMonth, contentDescription = null)
+                Spacer(Modifier.height(0.dp).padding(horizontal = 4.dp))
+                Text(
+                    if (ar) "اختيار تاريخ آخر دورة من التقويم" else "Pick LMP Date from Calendar",
+                    fontWeight = FontWeight.Bold
+                )
+            }
             if (calc != null) {
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,

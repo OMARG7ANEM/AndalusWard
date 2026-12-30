@@ -30,12 +30,14 @@ data class WardSessionPrefs(
     val shiftDateLabel: String = todayDateLabel(),
     val doctorName: String = "Dr. Ward Doctor",
     val themeMode: ThemeModePref = ThemeModePref.SYSTEM,
+    val appLanguage: String = "ar",
     val colorPalette: ColorPalettePref = ColorPalettePref.DYNAMIC,
     val geminiApiKey: String = "",
     val geminiModel: String = DEFAULT_GEMINI_MODEL,
     val hasSeededDemo: Boolean = false,
     val shiftConfirmedOnce: Boolean = false,
-    val vitalThresholds: VitalAlertThresholds = VitalAlertThresholds()
+    val vitalThresholds: VitalAlertThresholds = VitalAlertThresholds(),
+    val vitalsIntervalHours: Int = 4
 ) {
     val activeShiftDisplayLabel: String
         get() = customShiftLabel.ifBlank { shiftType.label }
@@ -63,11 +65,13 @@ class WardPreferences(private val context: Context) {
         val SHIFT_DATE = stringPreferencesKey("shift_date")
         val DOCTOR_NAME = stringPreferencesKey("doctor_name")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val APP_LANGUAGE = stringPreferencesKey("app_language")
         val COLOR_PALETTE = stringPreferencesKey("color_palette")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
         val HAS_SEEDED_DEMO = booleanPreferencesKey("has_seeded_demo")
         val SHIFT_CONFIRMED = booleanPreferencesKey("shift_confirmed_once")
+        val VITALS_INTERVAL_HOURS = intPreferencesKey("vitals_interval_hours")
 
         // Customizable Vitals Red-Flag Thresholds
         val T_HIGH_SBP = intPreferencesKey("thresh_high_sbp")
@@ -85,13 +89,7 @@ class WardPreferences(private val context: Context) {
     val sessionFlow: Flow<WardSessionPrefs> = context.wardDataStore.data.map { p ->
         val def = VitalAlertThresholds()
         val storedModel = p[Keys.GEMINI_MODEL]?.trim().orEmpty()
-        val resolvedModel = when {
-            storedModel.isBlank() ||
-                storedModel == "gemini-2.5-flash" ||
-                storedModel == "gemini-2.5-pro" ||
-                storedModel == "gemini-2.0-flash" -> WardSessionPrefs.DEFAULT_GEMINI_MODEL
-            else -> storedModel
-        }
+        val resolvedModel = storedModel.ifBlank { WardSessionPrefs.DEFAULT_GEMINI_MODEL }
         WardSessionPrefs(
             hospitalName = p[Keys.HOSPITAL_NAME]?.takeIf { it.isNotBlank() } ?: HospitalTopology.DEFAULT_HOSPITAL_NAME,
             activeFloorNumber = p[Keys.ACTIVE_FLOOR] ?: 5,
@@ -99,6 +97,7 @@ class WardPreferences(private val context: Context) {
             customShiftLabel = p[Keys.CUSTOM_SHIFT_LABEL] ?: "",
             shiftDateLabel = p[Keys.SHIFT_DATE] ?: WardSessionPrefs.todayDateLabel(),
             doctorName = p[Keys.DOCTOR_NAME] ?: "Dr. Ward Doctor",
+            appLanguage = p[Keys.APP_LANGUAGE] ?: "ar",
             themeMode = runCatching {
                 ThemeModePref.valueOf(p[Keys.THEME_MODE] ?: ThemeModePref.SYSTEM.name)
             }.getOrDefault(ThemeModePref.SYSTEM),
@@ -109,6 +108,7 @@ class WardPreferences(private val context: Context) {
             geminiModel = resolvedModel,
             hasSeededDemo = p[Keys.HAS_SEEDED_DEMO] ?: false,
             shiftConfirmedOnce = p[Keys.SHIFT_CONFIRMED] ?: false,
+            vitalsIntervalHours = (p[Keys.VITALS_INTERVAL_HOURS] ?: 4).coerceIn(1, 24),
             vitalThresholds = VitalAlertThresholds(
                 highSbp = p[Keys.T_HIGH_SBP] ?: def.highSbp,
                 highDbp = p[Keys.T_HIGH_DBP] ?: def.highDbp,
@@ -149,6 +149,14 @@ class WardPreferences(private val context: Context) {
         context.wardDataStore.edit { p ->
             p[Keys.HOSPITAL_NAME] = name.trim().ifBlank { HospitalTopology.DEFAULT_HOSPITAL_NAME }
         }
+    }
+
+    suspend fun setAppLanguage(lang: String) {
+        context.wardDataStore.edit { p -> p[Keys.APP_LANGUAGE] = lang }
+    }
+
+    suspend fun setVitalsIntervalHours(hours: Int) {
+        context.wardDataStore.edit { p -> p[Keys.VITALS_INTERVAL_HOURS] = hours.coerceIn(1, 24) }
     }
 
     suspend fun setThemeMode(mode: ThemeModePref) {

@@ -313,4 +313,126 @@ class WardClinicalEngineTest {
         assertTrue(msg.contains("Abd Pain/Labor (+)"))
         assertTrue(msg.contains("Fetal Mvmt: Good"))
     }
+
+    @Test
+    fun geminiService_picksFastFlashFallbackOverHeavyModels() {
+        val discovered = listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite")
+        val fallback = GeminiClinicalService.pickFastFallbackModel(discovered, "gemini-4-hydrogen")
+        assertEquals("gemini-3.8-flash", fallback)
+
+        val fallbackWhenPrimaryFlash = GeminiClinicalService.pickFastFallbackModel(discovered, "gemini-3.8-flash")
+        assertNotNull(fallbackWhenPrimaryFlash)
+        assertTrue(fallbackWhenPrimaryFlash != "gemini-3.8-flash")
+    }
+
+    @Test
+    fun geminiService_parsesAlAndalusSbarNarcoticAndBloodForms() {
+        val service = GeminiClinicalService()
+        val raw = """
+            {
+              "sourceMode": "PAPER_SCAN",
+              "transcriptOrOcrSummary": "تسليم وتسلم الأطباء + تذكرة صرف أدوية مخدرة + طلب نقل دم",
+              "globalWarnings": [],
+              "roomUpdates": [
+                {
+                  "roomNumber": 615,
+                  "patientName": "هبة الله سعيد محمد رجب",
+                  "age": 38,
+                  "gender": "FEMALE",
+                  "specialty": "GENERAL_SURGERY",
+                  "attendingDoctor": "أ.د/ وائل لطفي",
+                  "diagnosis": "Post bowel resection 1w ago, vomiting & nausea",
+                  "isNpo": true,
+                  "linesDrainsNote": "U.C, Ryle, Colostomy",
+                  "orders": [
+                    { "category": "LAB", "title": "CBC morning", "urgency": "ROUTINE" },
+                    { "category": "BLOOD", "title": "1 Unit Packed RBCs + 1 Unit FFP (Cross-Match)", "urgency": "URGENT" }
+                  ],
+                  "medications": [
+                    { "sheetType": "ONCE_SHEET", "drugName": "Nalbuphine", "dose": "1 ampoule", "route": "IV", "frequency": "ONCE", "indication": "Controlled / Narcotic Ticket" }
+                  ],
+                  "tasks": [
+                    { "title": "متابعة العلامات الحيوية", "category": "VITALS_FOLLOWUP", "isUrgent": false }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = service.parseExtractionJson(raw, "PAPER_SCAN")
+        assertEquals(1, parsed.roomUpdates.size)
+        val u = parsed.roomUpdates.first()
+        assertEquals(615, u.roomNumber)
+        assertEquals("أ.د/ وائل لطفي", u.attendingDoctor)
+        assertTrue(u.isNpo == true)
+        assertEquals(2, u.orders.size)
+        assertEquals("BLOOD", u.orders[1].category)
+        assertEquals("ONCE_SHEET", u.medications.first().sheetType)
+        assertEquals("Nalbuphine", u.medications.first().drugName)
+    }
+
+    @Test
+    fun arabicL10n_translatesStaticAndDynamicClinicalLabelsWhileKeepingMedicalTerms() {
+        val prev = com.andalushospital.warddoctor.ui.i18n.L10n.isArabic
+        try {
+            com.andalushospital.warddoctor.ui.i18n.L10n.isArabic = true
+            assertEquals("الدور الخامس", com.andalushospital.warddoctor.ui.i18n.L10n.tr("5th Floor"))
+            assertEquals("الكل (11)", com.andalushospital.warddoctor.ui.i18n.L10n.tr("All (11)"))
+            assertEquals("غرفة 501 — العلامات", com.andalushospital.warddoctor.ui.i18n.L10n.tr("Room 501 — Vitals"))
+            assertEquals("3 ورق لم يُكتب", com.andalushospital.warddoctor.ui.i18n.L10n.tr("3 Paper Pending"))
+            assertEquals("التوقيع باسم النائب: Dr. Karim", com.andalushospital.warddoctor.ui.i18n.L10n.tr("Sign under: Dr. Karim"))
+            assertEquals("مستشفى الأندلس • 11/16 غرفة • 7 ورق", com.andalushospital.warddoctor.ui.i18n.L10n.tr("Al-Andalus Hospital • 11/16 rooms • 7 paper"))
+            // Medical drug names stay English!
+            assertEquals("Lasix 40mg IV ONCE", com.andalushospital.warddoctor.ui.i18n.L10n.tr("Lasix 40mg IV ONCE"))
+        } finally {
+            com.andalushospital.warddoctor.ui.i18n.L10n.isArabic = prev
+        }
+    }
+
+    @Test
+    fun geminiService_sanitizesMessyHandwrittenLlmJsonTypesWithoutCrashing() {
+        val service = GeminiClinicalService()
+        val messy = """
+            ```json
+            {
+              "sourceMode": "PAPER_SCAN",
+              "transcriptOrOcrSummary": "تذكرة مخدر غرفة ٧١٥",
+              "globalWarnings": null,
+              "roomUpdates": [
+                {
+                  "roomNumber": "٧١٥",
+                  "age": "٤٥ سنة",
+                  "isNpo": "true",
+                  "vitals": {
+                    "bpSystolic": "110",
+                    "bpDiastolic": "60",
+                    "spo2": "84%",
+                    "temperature": "٣٧٫٤°C",
+                    "oxygenLiters": "unknown",
+                    "gcs": "15"
+                  },
+                  "medications": null,
+                  "orders": null,
+                  "events": null,
+                  "tasks": [
+                    { "title": "متابعة الأكسجين", "dueInMinutes": "30 min", "isUrgent": "yes" }
+                  ]
+                }
+              ]
+            }
+            ```
+        """.trimIndent()
+        val parsed = service.parseExtractionJson(messy, "PAPER_SCAN")
+        assertEquals(1, parsed.roomUpdates.size)
+        val u = parsed.roomUpdates.first()
+        assertEquals(715, u.roomNumber)
+        assertEquals(45, u.age)
+        assertEquals(true, u.isNpo)
+        assertEquals(110, u.vitals?.bpSystolic)
+        assertEquals(84, u.vitals?.spo2)
+        assertEquals(37.4f, u.vitals?.temperature)
+        assertEquals(null, u.vitals?.oxygenLiters)
+        assertEquals(30, u.tasks.first().dueInMinutes)
+        assertEquals(true, u.tasks.first().isUrgent)
+    }
 }
+

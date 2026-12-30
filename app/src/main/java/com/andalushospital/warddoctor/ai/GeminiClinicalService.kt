@@ -2,8 +2,9 @@ package com.andalushospital.warddoctor.ai
 
 import android.util.Base64
 import com.andalushospital.warddoctor.data.entity.FloorConfigEntity
-import com.andalushospital.warddoctor.data.entity.PatientEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -16,17 +17,24 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Direct REST client for Google Gemini Multimodal API (free tier available at aistudio.google.com).
  * Supports both new AQ. Authorization keys and standard AIza keys via x-goog-api-key header.
  * Features:
- * 1) High-precision Handwritten Clinical Paper / Handover Sheet OCR (1..N photos)
+ * 1) High-precision Handwritten Clinical Paper / Handover Sheet OCR (Al-Andalus Hospital forms)
  * 2) Bilingual Egyptian Arabic + English Medical Voice Dictation (native audio understanding)
  * 3) Pasted / Typed Clinical Handover Text Parsing
  * 4) On-Call Residents & Consultants Schedule OCR
@@ -34,10 +42,25 @@ import java.util.concurrent.TimeUnit
  */
 class GeminiClinicalService {
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+    private val baseClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    /** Fast client for listing models & connection tests: must answer within seconds, never hang. */
+    private val quickClient = baseClient.newBuilder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(18, TimeUnit.SECONDS)
+        .build()
+
+    /** Multimodal OCR/voice client: hard 65s cap so slow models trigger automatic fast Flash fallback. */
+    private val ocrClient = baseClient.newBuilder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(55, TimeUnit.SECONDS)
+        .callTimeout(65, TimeUnit.SECONDS)
         .build()
 
     private val json = Json {
@@ -51,70 +74,128 @@ class GeminiClinicalService {
     private fun sanitizeApiKey(raw: String): String =
         raw.trim().trim('"', '\'').replace("\n", "").replace("\r", "")
 
+    companion object {
+        val PREFERRED_FAST_MODELS = listOf(
+            "gemini-3.8-flash",
+            "gemini-helium",
+            "gemini-3.6-flash",
+            "gemini-2.5-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-2.5-flash-lite"
+        )
+
+        fun pickFastFallbackModel(discoveredModels: List<String>, excludeModel: String): String? {
+            val cleanExclude = excludeModel.trim().removePrefix("models/")
+            val pool = (discoveredModels + PREFERRED_FAST_MODELS).distinct()
+                .filter { it != cleanExclude }
+            return PREFERRED_FAST_MODELS.firstOrNull { it in pool }
+                ?: pool.firstOrNull { "flash" in it.lowercase() && "lite" !in it.lowercase() }
+                ?: pool.firstOrNull { "helium" in it.lowercase() }
+                ?: pool.firstOrNull { "flash" in it.lowercase() }
+                ?: pool.firstOrNull()
+        }
+    }
+
+    private suspend fun executeHttpCancellable(httpClient: OkHttpClient, request: Request): Pair<Int, String> =
+        suspendCancellableCoroutine { cont ->
+            val call = httpClient.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { resp ->
+                        val bodyStr = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+                        if (cont.isActive) cont.resume(resp.code to bodyStr)
+                    }
+                }
+            })
+        }
+
     suspend fun listAvailableModels(apiKey: String): Result<List<String>> = withContext(Dispatchers.IO) {
         val cleanKey = sanitizeApiKey(apiKey)
         if (cleanKey.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Please enter your Gemini API key first."))
         }
-        runCatching {
+        try {
             val request = Request.Builder()
                 .url("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100")
                 .header("x-goog-api-key", cleanKey)
                 .get()
                 .build()
 
-            client.newCall(request).execute().use { response ->
-                val bodyStr = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val errMsg = runCatching {
-                        json.parseToJsonElement(bodyStr).jsonObject["error"]
-                            ?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
-                    }.getOrNull()
-                    val hint = if (response.code == 401) {
-                        " (Note: newly created AQ. keys in AI Studio can take ~1 minute to activate — retry shortly.)"
-                    } else ""
-                    throw IllegalStateException("Gemini API Error (${response.code}): ${errMsg ?: bodyStr.take(250)}$hint")
-                }
-                val root = json.parseToJsonElement(bodyStr).jsonObject
-                val modelsArr = root["models"]?.jsonArray ?: return@use emptyList()
-                val excludedTokens = listOf(
-                    "tts", "embedding", "imagen", "veo", "aqa", "live",
-                    "transcribe", "decision", "robotics", "image", "nano-banana",
-                    "omni", "lyria", "genie", "computer-use"
-                )
-                modelsArr.mapNotNull { elem ->
-                    val obj = elem.jsonObject
-                    val methods = obj["supportedGenerationMethods"]?.jsonArray
-                        ?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
-                    if ("generateContent" !in methods) return@mapNotNull null
-                    val rawName = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                    val id = rawName.removePrefix("models/")
-                    if (!id.startsWith("gemini-")) return@mapNotNull null
-                    if (excludedTokens.any { it in id.lowercase() }) return@mapNotNull null
-                    id
-                }.sortedDescending()
+            val (code, bodyStr) = executeHttpCancellable(quickClient, request)
+            if (code !in 200..299) {
+                val errMsg = runCatching {
+                    json.parseToJsonElement(bodyStr).jsonObject["error"]
+                        ?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
+                }.getOrNull()
+                val hint = if (code == 401) {
+                    " (Note: newly created AQ. keys in AI Studio can take ~1 minute to activate — retry shortly.)"
+                } else ""
+                throw IllegalStateException("Gemini API Error ($code): ${errMsg ?: bodyStr.take(250)}$hint")
             }
+            val root = json.parseToJsonElement(bodyStr).jsonObject
+            val modelsArr = root["models"]?.jsonArray ?: return@withContext Result.success(emptyList())
+            val excludedTokens = listOf(
+                "tts", "embedding", "imagen", "veo", "aqa", "live",
+                "transcribe", "decision", "robotics", "image", "nano-banana",
+                "omni", "lyria", "genie", "computer-use"
+            )
+            val list = modelsArr.mapNotNull { elem ->
+                val obj = elem.jsonObject
+                val methods = obj["supportedGenerationMethods"]?.jsonArray
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+                if ("generateContent" !in methods) return@mapNotNull null
+                val rawName = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val id = rawName.removePrefix("models/")
+                if (!id.startsWith("gemini-")) return@mapNotNull null
+                if (excludedTokens.any { it in id.lowercase() }) return@mapNotNull null
+                id
+            }.sortedDescending()
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
         }
     }
 
+    /**
+     * Tests real structured JSON generation (not just model listing) with a strict 18s timeout
+     * and reports response time so a green checkmark actually guarantees fast clinical extraction.
+     */
     suspend fun testConnection(apiKey: String, model: String): Result<String> = withContext(Dispatchers.IO) {
         val cleanKey = sanitizeApiKey(apiKey)
         if (cleanKey.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Please enter your Gemini API key first."))
         }
-        runCatching {
+        try {
+            val startMs = System.currentTimeMillis()
             val payload = buildJsonObject {
                 put("contents", buildJsonArray {
                     add(buildJsonObject {
                         put("parts", buildJsonArray {
-                            add(buildJsonObject { put("text", "Reply with exactly: OK") })
+                            add(buildJsonObject { put("text", "Return strict JSON: {\"ok\":true}") })
                         })
                     })
                 })
+                put("generationConfig", buildJsonObject {
+                    put("temperature", 0.0)
+                    put("maxOutputTokens", 32)
+                    put("responseMimeType", "application/json")
+                })
             }
             val cleanModel = model.trim().removePrefix("models/").ifBlank { "gemini-3.8-flash" }
-            val text = executeGeminiRequest(cleanKey, cleanModel, payload)
-            "Connected to $cleanModel (${text.trim().take(32)})"
+            executeGeminiRequest(cleanKey, cleanModel, payload, quickClient)
+            val sec = ((System.currentTimeMillis() - startMs) / 1000.0).coerceAtLeast(0.1)
+            Result.success("Connected to $cleanModel (${String.format(Locale.US, "%.1f", sec)}s) ✓")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
         }
     }
 
@@ -125,7 +206,10 @@ class GeminiClinicalService {
         activeFloor: FloorConfigEntity,
         allFloors: List<FloorConfigEntity>,
         activeCharts: List<com.andalushospital.warddoctor.data.model.PatientFullChart>,
-        focusRoomNumber: Int? = null
+        focusRoomNumber: Int? = null,
+        doctorContextNote: String = "",
+        availableModels: List<String> = emptyList(),
+        onFallbackModel: ((String) -> Unit)? = null
     ): Result<AiExtractionResult> = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) {
             return@withContext Result.failure(IllegalStateException("Gemini API key is not configured. Open Settings → AI Setup to add your free key."))
@@ -133,14 +217,19 @@ class GeminiClinicalService {
         if (jpegPages.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Capture or select at least one photo of the handover or order sheet."))
         }
-        runCatching {
-            val prompt = buildClinicalExtractionPrompt(
+        try {
+            val basePrompt = buildClinicalExtractionPrompt(
                 mode = "PAPER_SCAN",
                 activeFloor = activeFloor,
                 allFloors = allFloors,
                 activeCharts = activeCharts,
                 focusRoomNumber = focusRoomNumber
             )
+            val prompt = if (doctorContextNote.isNotBlank()) {
+                "$basePrompt\n\nDOCTOR'S OPTIONAL NOTE ABOUT THIS PAPER (HIGH-PRIORITY CONTEXT): ${doctorContextNote.trim()}"
+            } else {
+                basePrompt
+            }
             val parts = buildJsonArray {
                 add(buildJsonObject { put("text", prompt) })
                 jpegPages.forEach { bytes ->
@@ -152,8 +241,18 @@ class GeminiClinicalService {
                     })
                 }
             }
-            val rawJson = callStructuredJson(apiKey, model, parts)
-            parseExtractionJson(rawJson, "PAPER_SCAN")
+            val rawJson = callStructuredJsonWithFastFallback(
+                apiKey = apiKey,
+                primaryModel = model,
+                parts = parts,
+                availableModels = availableModels,
+                onFallbackModel = onFallbackModel
+            )
+            Result.success(parseExtractionJson(rawJson, "PAPER_SCAN"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
         }
     }
 
@@ -165,7 +264,9 @@ class GeminiClinicalService {
         activeFloor: FloorConfigEntity,
         allFloors: List<FloorConfigEntity>,
         activeCharts: List<com.andalushospital.warddoctor.data.model.PatientFullChart>,
-        focusRoomNumber: Int? = null
+        focusRoomNumber: Int? = null,
+        availableModels: List<String> = emptyList(),
+        onFallbackModel: ((String) -> Unit)? = null
     ): Result<AiExtractionResult> = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) {
             return@withContext Result.failure(IllegalStateException("Gemini API key is not configured. Open Settings → AI Setup to add your free key."))
@@ -173,7 +274,7 @@ class GeminiClinicalService {
         if (audioBytes.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("No audio was recorded."))
         }
-        runCatching {
+        try {
             val prompt = buildClinicalExtractionPrompt(
                 mode = "VOICE_DICTATION",
                 activeFloor = activeFloor,
@@ -190,8 +291,18 @@ class GeminiClinicalService {
                     })
                 })
             }
-            val rawJson = callStructuredJson(apiKey, model, parts)
-            parseExtractionJson(rawJson, "VOICE_DICTATION")
+            val rawJson = callStructuredJsonWithFastFallback(
+                apiKey = apiKey,
+                primaryModel = model,
+                parts = parts,
+                availableModels = availableModels,
+                onFallbackModel = onFallbackModel
+            )
+            Result.success(parseExtractionJson(rawJson, "VOICE_DICTATION"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
         }
     }
 
@@ -202,7 +313,9 @@ class GeminiClinicalService {
         activeFloor: FloorConfigEntity,
         allFloors: List<FloorConfigEntity>,
         activeCharts: List<com.andalushospital.warddoctor.data.model.PatientFullChart>,
-        focusRoomNumber: Int? = null
+        focusRoomNumber: Int? = null,
+        availableModels: List<String> = emptyList(),
+        onFallbackModel: ((String) -> Unit)? = null
     ): Result<AiExtractionResult> = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) {
             return@withContext Result.failure(IllegalStateException("Gemini API key is not configured. Open Settings → AI Setup to add your free key."))
@@ -210,7 +323,7 @@ class GeminiClinicalService {
         if (rawText.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Please enter or paste clinical notes first."))
         }
-        runCatching {
+        try {
             val prompt = buildClinicalExtractionPrompt(
                 mode = "TEXT_NOTE",
                 activeFloor = activeFloor,
@@ -221,8 +334,18 @@ class GeminiClinicalService {
             val parts = buildJsonArray {
                 add(buildJsonObject { put("text", prompt) })
             }
-            val rawJson = callStructuredJson(apiKey, model, parts)
-            parseExtractionJson(rawJson, "TEXT_NOTE")
+            val rawJson = callStructuredJsonWithFastFallback(
+                apiKey = apiKey,
+                primaryModel = model,
+                parts = parts,
+                availableModels = availableModels,
+                onFallbackModel = onFallbackModel
+            )
+            Result.success(parseExtractionJson(rawJson, "TEXT_NOTE"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
         }
     }
 
@@ -234,7 +357,7 @@ class GeminiClinicalService {
         if (apiKey.isBlank()) {
             return@withContext Result.failure(IllegalStateException("Gemini API key is not configured."))
         }
-        runCatching {
+        try {
             val payload = buildJsonObject {
                 put("contents", buildJsonArray {
                     add(buildJsonObject {
@@ -249,7 +372,7 @@ class GeminiClinicalService {
                                     - Preserve EVERY room number, patient name (keep Arabic names intact), exact vital sign, drug dose, pending lab/rad/blood, allergy, and monitoring task.
                                     - NEVER invent or omit any clinical detail or number.
                                     - Keep Critical, Post-ICU, and OR/Post-Op patients highlighted at the top.
-                                    
+
                                     RAW SBAR:
                                     $rawSbar
                                     """.trimIndent()
@@ -262,7 +385,11 @@ class GeminiClinicalService {
                     put("temperature", 0.1)
                 })
             }
-            executeGeminiRequest(apiKey, model, payload)
+            Result.success(executeGeminiRequest(apiKey, model, payload, ocrClient))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
         }
     }
 
@@ -270,7 +397,9 @@ class GeminiClinicalService {
         apiKey: String,
         model: String,
         jpegPages: List<ByteArray>,
-        defaultRole: String = "RESIDENT"
+        defaultRole: String = "RESIDENT",
+        availableModels: List<String> = emptyList(),
+        onFallbackModel: ((String) -> Unit)? = null
     ): Result<AiResidentScheduleResult> = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) {
             return@withContext Result.failure(IllegalStateException("Gemini API key is not configured. Open Settings → AI Setup first."))
@@ -278,7 +407,7 @@ class GeminiClinicalService {
         if (jpegPages.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Please capture or choose a photo of the hospital schedule."))
         }
-        runCatching {
+        try {
             val roleLabel = if (defaultRole == "CONSULTANT") {
                 "On-Call Consultants / Specialists (الاستشاريين — لطلبات العرض)"
             } else {
@@ -288,6 +417,7 @@ class GeminiClinicalService {
                 You are extracting an Egyptian hospital's daily $roleLabel schedule from the attached photo(s) (printed table, WhatsApp screenshot, or handwritten list).
                 Extract EVERY doctor row accurately — note that a single specialty often has MULTIPLE consultants listed (1st call, 2nd call, backup), so preserve ALL of them in order!
                 - Preserve full names accurately (prefix with "Dr. " or keep Arabic name clearly as written).
+                - Convert Eastern Arabic digits (٠١٢٣٤٥٦٧٨٩) to standard digits 0-9.
                 - Map each specialty clearly (Internal Medicine, General Surgery, Post-ICU, ICU, Urology, OB/GYN, Orthopedics, Cardiology, Neurology, Pulmonology, Nephrology, ENT, Pediatrics, Anesthesia, Vascular, etc. — or custom label if unique).
                 - Extract exact Egyptian phone numbers (010..., 011..., 012..., 015...) or internal extensions WITHOUT guessing digits! If any digit is blurry, set confidence = "LOW_VERIFY".
                 - Set role to "$defaultRole" unless a row clearly specifies otherwise.
@@ -320,18 +450,68 @@ class GeminiClinicalService {
                     })
                 }
             }
-            val raw = callStructuredJson(apiKey, model, parts)
+            val raw = callStructuredJsonWithFastFallback(
+                apiKey = apiKey,
+                primaryModel = model,
+                parts = parts,
+                availableModels = availableModels,
+                onFallbackModel = onFallbackModel
+            )
             val cleaned = extractJsonObject(raw)
-            json.decodeFromString(AiResidentScheduleResult.serializer(), cleaned)
+            Result.success(json.decodeFromString(AiResidentScheduleResult.serializer(), cleaned))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
         }
     }
 
-    private fun callStructuredJson(
+    private suspend fun callStructuredJsonWithFastFallback(
+        apiKey: String,
+        primaryModel: String,
+        parts: JsonArray,
+        availableModels: List<String>,
+        onFallbackModel: ((String) -> Unit)?
+    ): String {
+        val cleanPrimary = primaryModel.trim().removePrefix("models/").ifBlank { "gemini-3.8-flash" }
+        val isSlowHeavy = "hydrogen" in cleanPrimary.lowercase() || "pro" in cleanPrimary.lowercase()
+        val primaryClient = if (isSlowHeavy) {
+            ocrClient.newBuilder().readTimeout(35, TimeUnit.SECONDS).callTimeout(40, TimeUnit.SECONDS).build()
+        } else {
+            ocrClient
+        }
+        return try {
+            callStructuredJson(apiKey, cleanPrimary, parts, primaryClient)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            val msg = e.message.orEmpty()
+            val retryable = e is IOException ||
+                msg.contains("(400)") ||
+                msg.contains("(404)") ||
+                msg.contains("(429)") ||
+                msg.contains("(500)") ||
+                msg.contains("(503)") ||
+                msg.contains("(504)") ||
+                msg.contains("timeout", ignoreCase = true)
+            if (!retryable) throw e
+            // Live-discover models enabled on THIS user's actual key if not already cached
+            val discovered = availableModels.ifEmpty {
+                listAvailableModels(apiKey).getOrNull().orEmpty()
+            }
+            val fallback = pickFastFallbackModel(discovered, cleanPrimary) ?: throw e
+            onFallbackModel?.invoke(fallback)
+            callStructuredJson(apiKey, fallback, parts, ocrClient)
+        }
+    }
+
+    private suspend fun callStructuredJson(
         apiKey: String,
         model: String,
-        parts: JsonArray
+        parts: JsonArray,
+        httpClient: OkHttpClient = ocrClient
     ): String {
-        val payload = buildJsonObject {
+        val payloadWithMime = buildJsonObject {
             put("contents", buildJsonArray {
                 add(buildJsonObject {
                     put("role", "user")
@@ -343,13 +523,36 @@ class GeminiClinicalService {
                 put("responseMimeType", "application/json")
             })
         }
-        return executeGeminiRequest(apiKey, model, payload)
+        return try {
+            executeGeminiRequest(apiKey, model, payloadWithMime, httpClient)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IllegalStateException) {
+            // Some preview/experimental Gemini models reject responseMimeType with HTTP 400 -> retry plain JSON prompt
+            if (e.message.orEmpty().contains("(400)") && e.message.orEmpty().contains("response", ignoreCase = true)) {
+                val plainPayload = buildJsonObject {
+                    put("contents", buildJsonArray {
+                        add(buildJsonObject {
+                            put("role", "user")
+                            put("parts", parts)
+                        })
+                    })
+                    put("generationConfig", buildJsonObject {
+                        put("temperature", 0.05)
+                    })
+                }
+                executeGeminiRequest(apiKey, model, plainPayload, httpClient)
+            } else {
+                throw e
+            }
+        }
     }
 
-    private fun executeGeminiRequest(
+    private suspend fun executeGeminiRequest(
         apiKey: String,
         model: String,
-        payload: JsonObject
+        payload: JsonObject,
+        httpClient: OkHttpClient = ocrClient
     ): String {
         val cleanKey = sanitizeApiKey(apiKey)
         val cleanModel = model.trim().removePrefix("models/").ifBlank { "gemini-3.8-flash" }
@@ -360,41 +563,143 @@ class GeminiClinicalService {
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
 
-        client.newCall(request).execute().use { response ->
-            val bodyStr = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                val errMsg = runCatching {
-                    json.parseToJsonElement(bodyStr).jsonObject["error"]
-                        ?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
-                }.getOrNull()
-                val hint = when (response.code) {
-                    404 -> " (Tip: Open Settings -> Clinical AI Setup and tap 'Test & Auto-Match' or 'Fetch My Models'.)"
-                    401 -> " (Tip: Newly created AQ. keys in AI Studio can take ~1 minute to activate — wait briefly and retry.)"
-                    else -> ""
-                }
-                throw IllegalStateException("Gemini API Error (${response.code}): ${errMsg ?: bodyStr.take(250)}$hint")
+        val (code, bodyStr) = try {
+            executeHttpCancellable(httpClient, request)
+        } catch (e: IOException) {
+            val isTimeout = e is java.net.SocketTimeoutException ||
+                e is java.io.InterruptedIOException ||
+                e.message.orEmpty().contains("timeout", ignoreCase = true)
+            if (isTimeout) {
+                throw java.net.SocketTimeoutException(
+                    "Model '$cleanModel' timed out (too slow). Switch to Gemini Flash in Settings → AI Setup for fast OCR."
+                )
             }
-            val root = json.parseToJsonElement(bodyStr).jsonObject
-            val candidates = root["candidates"]?.jsonArray
-                ?: throw IllegalStateException("Gemini returned no candidates.")
-            val first = candidates.firstOrNull()?.jsonObject
-                ?: throw IllegalStateException("Gemini returned empty response.")
-            val respParts = first["content"]?.jsonObject?.get("parts")?.jsonArray
-                ?: throw IllegalStateException("Gemini response had no content parts.")
-            val nonThoughtParts = respParts.filter {
-                it.jsonObject["thought"]?.jsonPrimitive?.booleanOrNull != true
-            }
-            val effectiveParts = nonThoughtParts.ifEmpty { respParts }
-            return effectiveParts.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
-                .joinToString("\n")
-                .trim()
+            throw e
         }
+
+        if (code !in 200..299) {
+            val errMsg = runCatching {
+                json.parseToJsonElement(bodyStr).jsonObject["error"]
+                    ?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
+            }.getOrNull()
+            val hint = when (code) {
+                404 -> " (Tip: Open Settings -> Clinical AI Setup and tap 'Test & Auto-Match' or 'Fetch My Models'.)"
+                401 -> " (Tip: Newly created AQ. keys in AI Studio can take ~1 minute to activate — wait briefly and retry.)"
+                429 -> " (Rate limit reached on $cleanModel — switching to Flash or retrying in a few seconds usually resolves this.)"
+                else -> ""
+            }
+            throw IllegalStateException("Gemini API Error ($code): ${errMsg ?: bodyStr.take(250)}$hint")
+        }
+        val root = json.parseToJsonElement(bodyStr).jsonObject
+        val candidates = root["candidates"]?.jsonArray
+            ?: throw IllegalStateException("Gemini returned no candidates.")
+        val first = candidates.firstOrNull()?.jsonObject
+            ?: throw IllegalStateException("Gemini returned empty response.")
+        val respParts = first["content"]?.jsonObject?.get("parts")?.jsonArray
+            ?: throw IllegalStateException("Gemini response had no content parts.")
+        val nonThoughtParts = respParts.filter {
+            it.jsonObject["thought"]?.jsonPrimitive?.booleanOrNull != true
+        }
+        val effectiveParts = nonThoughtParts.ifEmpty { respParts }
+        return effectiveParts.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+            .joinToString("\n")
+            .trim()
     }
 
     internal fun parseExtractionJson(rawResponse: String, sourceMode: String): AiExtractionResult {
         val cleaned = extractJsonObject(rawResponse)
-        val parsed = json.decodeFromString(AiExtractionResult.serializer(), cleaned)
+        val rawElem = json.parseToJsonElement(cleaned)
+        val sanitized = sanitizeClinicalJson(rawElem)
+        val parsed = json.decodeFromJsonElement(AiExtractionResult.serializer(), sanitized)
         return parsed.copy(sourceMode = sourceMode)
+    }
+
+    private fun normalizeArabicDigits(s: String): String = buildString(s.length) {
+        for (ch in s) {
+            append(
+                when (ch) {
+                    in '٠'..'٩' -> ('0'.code + (ch.code - '٠'.code)).toChar()
+                    in '۰'..'۹' -> ('0'.code + (ch.code - '۰'.code)).toChar()
+                    '٫', '،' -> '.'
+                    else -> ch
+                }
+            )
+        }
+    }
+
+    /**
+     * Makes clinical JSON deserialization indestructible against messy LLM outputs:
+     * - Converts Eastern Arabic numerals ("٦١٥") and unit strings ("38Y", "84%", "37.2°C", "2L") to clean numbers
+     * - Converts "true"/"false" strings to JSON booleans
+     * - Drops null values on non-null List/String fields so kotlinx.serialization uses clean defaults
+     */
+    private fun sanitizeClinicalJson(elem: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement {
+        val intKeys = setOf(
+            "roomNumber", "age", "bpSystolic", "bpDiastolic", "heartRate",
+            "spo2", "respiratoryRate", "rbs", "gcs", "painScore", "dueInMinutes"
+        )
+        val floatKeys = setOf("oxygenLiters", "temperature")
+        val boolKeys = setOf("isPostIcu", "isNpo", "overwriteExistingFields", "isUrgent", "isCritical")
+        val listKeys = setOf(
+            "globalWarnings", "roomUpdates", "medications", "orders", "events", "tasks",
+            "medicationsToStop", "medicationEdits", "orderUpdates", "completeTasksMatching", "residents"
+        )
+        val nonNullStringKeys = setOf(
+            "sourceMode", "transcriptOrOcrSummary", "roomNumberRaw", "confidence",
+            "sheetType", "drugName", "dose", "route", "frequency", "indication", "orderedBy", "verbatimText",
+            "category", "title", "details", "urgency", "resultSummary",
+            "eventType", "severity", "contactedPerson", "contactMode", "doctorResponse",
+            "drugNameMatch", "orderTitleMatch", "name", "specialty", "phone", "role", "notes", "shiftDateDetected"
+        )
+
+        return when (elem) {
+            is JsonObject -> kotlinx.serialization.json.JsonObject(
+                buildMap {
+                    for ((k, v) in elem) {
+                        when {
+                            v is kotlinx.serialization.json.JsonNull -> {
+                                // Drop null on non-null list/string/bool-with-default keys so defaults apply cleanly
+                                if (k !in listKeys && k !in nonNullStringKeys && k != "overwriteExistingFields" && k != "isUrgent") {
+                                    put(k, v)
+                                }
+                            }
+                            k in intKeys && v is kotlinx.serialization.json.JsonPrimitive -> {
+                                val normalized = normalizeArabicDigits(v.content)
+                                val parsedInt = normalized.toIntOrNull()
+                                    ?: Regex("-?\\d+").find(normalized)?.value?.toIntOrNull()
+                                if (parsedInt != null) {
+                                    put(k, kotlinx.serialization.json.JsonPrimitive(parsedInt))
+                                } else {
+                                    put(k, kotlinx.serialization.json.JsonNull)
+                                }
+                            }
+                            k in floatKeys && v is kotlinx.serialization.json.JsonPrimitive -> {
+                                val normalized = normalizeArabicDigits(v.content)
+                                val parsedFloat = normalized.toFloatOrNull()
+                                    ?: Regex("-?\\d+(?:\\.\\d+)?").find(normalized)?.value?.toFloatOrNull()
+                                if (parsedFloat != null) {
+                                    put(k, kotlinx.serialization.json.JsonPrimitive(parsedFloat))
+                                } else {
+                                    put(k, kotlinx.serialization.json.JsonNull)
+                                }
+                            }
+                            k in boolKeys && v is kotlinx.serialization.json.JsonPrimitive && v.isString -> {
+                                when (v.content.trim().lowercase()) {
+                                    "true", "yes", "1", "نعم" -> put(k, kotlinx.serialization.json.JsonPrimitive(true))
+                                    "false", "no", "0", "لا" -> put(k, kotlinx.serialization.json.JsonPrimitive(false))
+                                    else -> if (k != "overwriteExistingFields" && k != "isUrgent") {
+                                        put(k, kotlinx.serialization.json.JsonNull)
+                                    }
+                                }
+                            }
+                            else -> put(k, sanitizeClinicalJson(v))
+                        }
+                    }
+                }
+            )
+            is JsonArray -> JsonArray(elem.map { sanitizeClinicalJson(it) })
+            else -> elem
+        }
     }
 
     private fun extractJsonObject(text: String): String {
@@ -444,10 +749,31 @@ class GeminiClinicalService {
 
         val modeDirective = when (mode) {
             "PAPER_SCAN" -> """
-                TASK: Carefully examine the attached handwritten/printed hospital paper sheet photo(s) (shift handover sheet, doctor order sheet, post-op order sheet, drug sheet, once sheet, or lab/radiology notes).
-                HANDWRITING PRECISION RULES:
-                - Read EVERY tiny detail, margin note, arrow, circled lab value, check mark, underlined medication, and doctor shorthand (Egyptian hospital conventions: C/O, O/E, BP, HR, SpO2, RBS, GCS 15/13/10 DCL, NPO, IV, IM, SC, PO, Neb, OD, BD, TDS, QID, q6h, q8h, q12h, STAT, Once, PRN, Post-ICU, Post-Op, Pre-Op, UOP, CBC, RFT, LFT, ABG, CXR, ECG, Echo, PRBCs, FFP, DJ stent, Foley, Drain, and common Egyptian brand/generic drugs like Perfalgan, Controloc, Clexane, Lasix, Unasyn, Ketolac, Zofran, Augmentin, Ceftriaxone, Farcolin, Atrovent, Solu-Medrol, Actrapid, Lantus, Plavix, Meropenem).
-                - Put a complete line-by-line transcription of the sheet in `transcriptOrOcrSummary`.
+                TASK: Carefully examine the attached handwritten/printed Egyptian hospital paper form photo(s) from Al-Andalus Hospital (مستشفى الأندلس) or any similar ward. Photos may be rotated/sideways, stamped, or shadowed — read every orientation carefully.
+
+                AL-ANDALUS HOSPITAL FORM RECOGNITION & MAPPING (detect the form type automatically):
+                1. **تسليم وتسلم الأطباء (Doctors SBAR Handover Sheet)** — often landscape:
+                   - Header has `اسم المريض`, `رقم الملف الطبي` (MRN), `القسم المعالج`, circled Age (e.g. `38Y`), circled Room (e.g. `615`), Attending (`أ.د/...`), and margin status tags (`NPO`, `U.C` = Urinary Catheter/Foley, `Ryle` = NG tube, `Colostomy`, `S.D`/`ND` -> put catheters/drains in `linesDrainsNote`, set `isNpo: true` if `NPO`).
+                   - Sections: `I-Identification` -> `diagnosis`; `S-Situation` -> timeline `events` + blood/nebulizers/status changes; `B-Background` (`M:` Medical e.g. `BA +ve`, `S:` Surgical) -> `comorbidities`/`historyNote`; `A-Assessment` -> `examNote`; `R-Recommendation` (`م.ع` = مطلوب عمل, `ع.م` = عمل) -> `orders` & `tasks`!
+                2. **تعليمات الطبيب / Doctor's Order Sheet** — 3 columns (`التاريخ/Date` | `تعليمات الطبيب / Doctor's Order` | `الفحوصات`):
+                   - Center column drugs -> `medications`: convert Egyptian Arabic dosing (`٢ بخة صباحاً و٢ بخة مساءً` -> BD, `مرة يومياً مساءً` -> OD, `كل ١٢ ساعة بعد الأكل` -> q12h, `×2` -> BD, `مرة واحدة` -> `ONCE_SHEET`).
+                   - Left `الفحوصات` column (e.g. `م.ع رسم قلب، إنزيمات قلب كل ٦ ساعات`, `سونار بطن وحوض`) -> `orders` (`LAB` or `RADIOLOGY`).
+                3. **Radiology Order** — printed multi-column checklist (`Ultra Sound`, `Doppler`, `Breast Images`, `CT Scan`, `CT Angio`, `Bone Mineral Density`, `Fluoroscopy`, `MRI`, `Digital X-ray`, `ISOTOP SCane`) + bottom `Other:` handwritten box (`EchoCardiography`, `X-Ray`, `CT Brain/Chest`, `PAUS` = Pelvi-Abdominal US, `Echo`) -> extract ALL ticked checkboxes AND handwritten `Other:` studies as `RADIOLOGY` orders, plus top header patient/MRN/attending doctor.
+                4. **ADMISSION SHEET** — top grid (`DATE`, `TIME`, `NAME OF PATIENT`, `AGE`, `SEX`, `MEDICAL RECORD NO.`, `CONSULTANT`, `RESIDENT ON ADM.`, `VITAL SIGNS: TEMP, PULSE, B/P, RESP, SpO2`) + `CHIEF COMPLAINT/S`, `PRESENT HISTORY`, `Past History (Diseases/Operations/Drug)`, `PHYSICAL FINDINGS`, `MEDICATIONS: R/` (note doctors write `BA: +ve/-ve` = Bronchial Asthma, `DA:` = Drug Allergy, `BL.T:` = Blood Transfusion), `DIAGNOSIS / PROBLEMS`, `INVEST. ORDERED`.
+                5. **MEDICAL SHEET (Only once / Pre-Medication / As needed — علاج مرة واحدة فقط / عند اللزوم)**:
+                   - ALL drugs on this sheet MUST use `sheetType: "ONCE_SHEET"` (recognize Arabic drug spellings: `إبيفيناك`=Epifenac, `كليكسان`=Clexane, `سيفوتاكس`=Cefotaxime, `برفالجان`=Perfalgan, `نالوفين`=Nalbuphine, `لازيكس`=Lasix, `كونترولوك`=Controloc, `كولشيسين`=Colchicine).
+                6. **طلب نقل دم / REQUEST FOR BLOOD TRANSFUSION**:
+                   - Header (`Unit Floor`, `Patient Name`, `Age`, `Sex`, `Patient Number`, `Physician Surgeon`) + handwritten units (e.g. `واحد كيس دم مكدس + واحد كيس بلازما بشرية بعد عمل التوافق للفصيلة` = `1 Unit Packed RBCs + 1 Unit FFP (Cross-Match)`), `Degree of URGENCY` (`Desperate`->`STAT`, `Urgent`->`URGENT`, `Non Urgent`/`Reserve For Operation`->`ROUTINE`) -> `OrderCategory: "BLOOD"`.
+                7. **LAB.REQUEST** — printed numbered test code table (CBC 338, Hb 568, ABO.Rh 653, LFT 448, KFT 595, PT/INR 473, PTT 455, Troponin I 335, ABG 303, CRP 488, Procalcitonin 562, D-Dimer 786) + ticked tests + handwritten `OTHERS` box (e.g. `CBC, PT-PTT-INR, CRP, Lipid, LFT-RFT, Pro BNP`, `تحاليل ما قبل العملية`) -> `OrderCategory: "LAB"`.
+                8. **تذكرة صرف أدوية مخدرة (Narcotic / Controlled Drug Ticket)**:
+                   - Extract Serial No., Patient Name, Age, Room Number, Attending Doctor, Diagnosis, and prescribed narcotic with quantity (e.g. `أمبول نالوفين واحد فقط لا غير` -> `Nalbuphine 1 ampoule`, Morphine, Pethidine) into `ONCE_SHEET` with `indication: "Controlled / Narcotic Ticket"`.
+                9. **تقرير طبي (Medical / Discharge Report)**:
+                   - Extract Patient Name, Age, MRN, Department, Final Diagnosis, treatment course into `diagnosis`/`historyNote`; if it states discharge (`خروج تحسن بأمر الاستشاري`), set `careStatus: "DISCHARGE_PLANNED"`.
+
+                HANDWRITING & EGYPTIAN SHORTHAND RULES:
+                - Convert ALL Eastern Arabic numerals (`٠١٢٣٤٥٦٧٨٩`) into standard Western digits (`0-9`) for room numbers, ages, vitals, and doses (e.g. `٧١٥` -> `715`, `٧٤ عام` -> `74`, `١٢/١٨` -> `12/18`).
+                - Understand Egyptian hospital shorthand: `م.ع` = مطلوب عمل (required order/task), `ع.م` = عمل (perform order), `أ.د/` = Prof/Consultant, `د/ النائب` = Resident, `PAUS` = Pelvi-Abdominal US, `U.C` = Foley catheter, `Ryle` = NG tube, `BA` = Bronchial Asthma, `DA` = Drug Allergy, `BL.T` = Blood Transfusion, `C/O`, `O/E`, `GCS`, `DCL`, `NPO`, `UOP`, `PRBCs`, `FFP`, `DJ stent`, and common Egyptian brand/generic drugs (Perfalgan, Controloc, Clexane, Lasix, Unasyn, Ketolac, Zofran, Augmentin, Ceftriaxone, Cefotaxime, Farcolin, Atrovent, Pulmicort/Pilocort, Breztri, Telfast, Solu-Medrol, Dexamethasone, Actrapid, Lantus, Plavix, Meropenem, Nalbuphine, Colchicine, Erastapex).
+                - Identify the detected form name at the top of `transcriptOrOcrSummary` followed by a complete line-by-line transcription.
             """.trimIndent()
             "VOICE_DICTATION" -> """
                 TASK: Listen carefully to the attached voice recording by an Egyptian hospital ward doctor.

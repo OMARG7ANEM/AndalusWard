@@ -1,5 +1,6 @@
 package com.andalushospital.warddoctor.ui.screens
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -54,7 +55,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
+import com.andalushospital.warddoctor.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -71,12 +72,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.andalushospital.warddoctor.ai.AiScannedResident
 import com.andalushospital.warddoctor.ai.ImagePrepHelper
+import com.andalushospital.warddoctor.ai.SafeTakePictureContract
 import com.andalushospital.warddoctor.data.entity.DoctorEntity
 import com.andalushospital.warddoctor.data.model.CustomOptionType
 import com.andalushospital.warddoctor.data.model.DoctorRole
 import com.andalushospital.warddoctor.data.model.Specialty
 import com.andalushospital.warddoctor.ui.WardViewModel
 import com.andalushospital.warddoctor.ui.components.ClinicalPill
+import com.andalushospital.warddoctor.ui.components.ExpressiveConnectedToggleRow
 import com.andalushospital.warddoctor.ui.theme.ClinicalPalette
 
 /**
@@ -103,10 +106,10 @@ fun OnCallResidentsSheet(
     var query by remember { mutableStateOf("") }
     var showOnlyOnDuty by remember { mutableStateOf(true) }
     var showAddDialog by remember { mutableStateOf(false) }
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val uri = pendingCameraUri
+    val cameraLauncher = rememberLauncherForActivityResult(SafeTakePictureContract()) { ok ->
+        val uri = pendingCameraUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
         if (ok && uri != null) {
             viewModel.scanDoctorsScheduleUris(listOf(uri), activeRole)
         }
@@ -165,23 +168,19 @@ fun OnCallResidentsSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                TextButton(onClick = onDismiss) {
+                    Text("Done", fontWeight = FontWeight.Bold)
+                }
             }
 
             Spacer(Modifier.height(10.dp))
 
-            // Clean 2-way toggle: Residents vs Consultants
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                SegmentedButton(
-                    selected = activeRole == DoctorRole.RESIDENT,
-                    onClick = { activeRole = DoctorRole.RESIDENT },
-                    shape = SegmentedButtonDefaults.itemShape(0, 2)
-                ) { Text("Residents (Sign-Under)") }
-                SegmentedButton(
-                    selected = activeRole == DoctorRole.CONSULTANT,
-                    onClick = { activeRole = DoctorRole.CONSULTANT },
-                    shape = SegmentedButtonDefaults.itemShape(1, 2)
-                ) { Text("Consultants (Consults)") }
-            }
+            // Clean Expressive 2-way toggle: Residents vs Consultants
+            ExpressiveConnectedToggleRow(
+                labels = listOf("Residents (Sign-Under)", "Consultants (Consults)"),
+                selectedIndex = if (activeRole == DoctorRole.RESIDENT) 0 else 1,
+                onSelect = { idx -> activeRole = if (idx == 0) DoctorRole.RESIDENT else DoctorRole.CONSULTANT }
+            )
 
             Spacer(Modifier.height(10.dp))
 
@@ -196,9 +195,17 @@ fun OnCallResidentsSheet(
                             onDismiss()
                             onOpenAiSettings()
                         } else {
-                            val uri = ImagePrepHelper.createCameraCaptureUri(context)
-                            pendingCameraUri = uri
-                            cameraLauncher.launch(uri)
+                            runCatching {
+                                val uri = ImagePrepHelper.createCameraCaptureUri(context)
+                                pendingCameraUriStr = uri.toString()
+                                cameraLauncher.launch(uri)
+                            }.onFailure { err ->
+                                viewModel.showMessage(
+                                    if (com.andalushospital.warddoctor.ui.i18n.L10n.isArabic)
+                                        "تعذر فتح الكاميرا — جرب الاختيار من المعرض (${err.localizedMessage ?: "Camera"})"
+                                    else "Could not open camera — try Gallery (${err.localizedMessage ?: "Camera"})"
+                                )
+                            }
                         }
                     },
                     modifier = Modifier.weight(1f)

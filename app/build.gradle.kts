@@ -14,18 +14,41 @@ android {
         applicationId = "com.andalushospital.warddoctor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.1.0"
+        versionCode = 5
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        resourceConfigurations += listOf("en", "ar")
         vectorDrawables {
             useSupportLibrary = true
         }
     }
 
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
+    // Permanent signing identity: the SAME certificate as v1.0.0/v1.1.0 so every update installs
+    // over the old app (no uninstall, no data loss). Keystore lives outside git.
+    val permanentKeystore = file(System.getenv("ANDALUS_KEYSTORE")
+        ?: "${System.getProperty("user.home")}/.andalus-signing/debug-continuity.keystore")
+    signingConfigs {
+        if (permanentKeystore.exists()) {
+            create("permanent") {
+                storeFile = permanentKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.findByName("permanent") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -66,7 +89,14 @@ android {
 
     packaging {
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/*.version",
+                "/META-INF/proguard/*",
+                "/META-INF/maven/**",
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json"
+            )
         }
     }
 }

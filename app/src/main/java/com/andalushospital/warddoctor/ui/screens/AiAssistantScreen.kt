@@ -1,5 +1,6 @@
 package com.andalushospital.warddoctor.ui.screens
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -48,6 +49,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,7 +57,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.andalushospital.warddoctor.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -78,6 +80,7 @@ import androidx.core.content.ContextCompat
 import com.andalushospital.warddoctor.ai.AiExtractionResult
 import com.andalushospital.warddoctor.ai.AiRoomUpdate
 import com.andalushospital.warddoctor.ai.ImagePrepHelper
+import com.andalushospital.warddoctor.ai.SafeTakePictureContract
 import com.andalushospital.warddoctor.ai.VoiceRecorderHelper
 import com.andalushospital.warddoctor.ui.WardViewModel
 import com.andalushospital.warddoctor.ui.components.ClinicalPill
@@ -107,7 +110,8 @@ fun AiAssistantScreen(
 
     var activeMode by remember { mutableIntStateOf(0) } // 0 = Voice, 1 = Paper Scanner, 2 = Text
     val scannedUris = remember { mutableStateListOf<Uri>() }
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
+    var paperNote by rememberSaveable { mutableStateOf("") }
     var manualText by remember { mutableStateOf("") }
 
     // Voice recorder state
@@ -150,9 +154,10 @@ fun AiAssistantScreen(
         }
     }
 
-    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val uri = pendingCameraUri
+    val cameraLauncher = rememberLauncherForActivityResult(SafeTakePictureContract()) { ok ->
+        val uri = pendingCameraUriStr?.let { runCatching { Uri.parse(it) }.getOrNull() }
         if (ok && uri != null) {
+            voiceError = null
             scannedUris.add(uri)
         }
     }
@@ -264,22 +269,37 @@ fun AiAssistantScreen(
                     )
                 } else {
 
-                // Loading Card
+                // Loading Card with live elapsed seconds & Cancel button
                 if (aiState.isLoading) {
+                    var elapsedSec by remember { mutableIntStateOf(0) }
+                    LaunchedEffect(aiState.isLoading) {
+                        elapsedSec = 0
+                        while (true) {
+                            delay(1000)
+                            elapsedSec++
+                        }
+                    }
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            modifier = Modifier.padding(18.dp),
+                            modifier = Modifier.padding(16.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
-                            Column {
-                                Text("Analyzing with ${prefs.geminiModel}...", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 3.dp)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    "Analyzing with ${prefs.geminiModel}... (${elapsedSec}s)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
                                 Text(aiState.loadingLabel, style = MaterialTheme.typography.bodySmall)
+                            }
+                            TextButton(onClick = { viewModel.cancelAiRequest() }) {
+                                Text("Cancel", color = ClinicalPalette.criticalFg, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -468,9 +488,15 @@ fun AiAssistantScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                     FilledTonalButton(
                                         onClick = {
-                                            val uri = ImagePrepHelper.createCameraCaptureUri(context)
-                                            pendingCameraUri = uri
-                                            cameraLauncher.launch(uri)
+                                            runCatching {
+                                                val uri = ImagePrepHelper.createCameraCaptureUri(context)
+                                                pendingCameraUriStr = uri.toString()
+                                                cameraLauncher.launch(uri)
+                                            }.onFailure { err ->
+                                                voiceError = if (com.andalushospital.warddoctor.ui.i18n.L10n.isArabic)
+                                                    "تعذر فتح الكاميرا — جرب الاختيار من المعرض (${err.localizedMessage ?: "Camera"})"
+                                                else "Could not open camera — try Gallery (${err.localizedMessage ?: "Camera"})"
+                                            }
                                         },
                                         modifier = Modifier.weight(1f)
                                     ) {
@@ -487,6 +513,50 @@ fun AiAssistantScreen(
                                         Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text("From Gallery")
+                                    }
+                                }
+
+                                // Optional context note for the AI (e.g. "ورقة دخول غرفة 615" or leave empty)
+                                val ar = com.andalushospital.warddoctor.ui.i18n.L10n.isArabic
+                                OutlinedTextField(
+                                    value = paperNote,
+                                    onValueChange = { paperNote = it },
+                                    label = {
+                                        Text(
+                                            if (ar) "ملاحظة اختيارية للـ AI عن الورقة (اختياري)"
+                                            else "Optional note about this sheet (optional)"
+                                        )
+                                    },
+                                    placeholder = {
+                                        Text(
+                                            if (ar) "مثال: ورقة دخول غرفة 615 / تحاليل د. خالد / أوامر بعد العملية..."
+                                            else "e.g. Room 615 admission / Dr. Khaled labs / Post-Op orders..."
+                                        )
+                                    },
+                                    minLines = 1,
+                                    maxLines = 3,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    val formHints = if (ar) {
+                                        listOf("ورقة تسليم SBAR", "تعليمات الطبيب", "ورقة دخول", "تحاليل / أشعة", "طلب دم / تذكرة مخدر")
+                                    } else {
+                                        listOf("SBAR Handover", "Doctor's Orders", "Admission Sheet", "Labs / Radiology", "Blood / Narcotic")
+                                    }
+                                    formHints.forEach { hint ->
+                                        FilterChip(
+                                            selected = paperNote.contains(hint, ignoreCase = true),
+                                            onClick = {
+                                                paperNote = if (paperNote.isBlank()) hint
+                                                else if (paperNote.contains(hint, ignoreCase = true)) {
+                                                    paperNote.replace(hint, "").trim(' ', '•', '-')
+                                                } else "$paperNote • $hint"
+                                            },
+                                            label = { Text(hint, style = MaterialTheme.typography.labelSmall) }
+                                        )
                                     }
                                 }
 
@@ -516,7 +586,13 @@ fun AiAssistantScreen(
                                     }
                                     Button(
                                         enabled = !aiState.isLoading,
-                                        onClick = { viewModel.scanHandwrittenSheetUris(scannedUris.toList(), focusRoomNumber) },
+                                        onClick = {
+                                            viewModel.scanHandwrittenSheetUris(
+                                                uris = scannedUris.toList(),
+                                                focusRoomNumber = focusRoomNumber,
+                                                doctorNote = paperNote.trim()
+                                            )
+                                        },
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))

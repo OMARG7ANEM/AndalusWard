@@ -35,6 +35,7 @@ import com.andalushospital.warddoctor.data.repo.DispatchedOrderDraft
 import com.andalushospital.warddoctor.data.repo.WardRepository
 import com.andalushospital.warddoctor.domain.SbarHandoverGenerator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -65,6 +66,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
     val preferences = WardPreferences(application)
     private val geminiService = GeminiClinicalService()
     private val aiApplier = AiClinicalApplier(repository)
+    private var activeAiJob: Job? = null
 
     val sessionPrefs: StateFlow<WardSessionPrefs> = preferences.sessionFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, WardSessionPrefs())
@@ -204,6 +206,22 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteCustomOption(option: CustomOptionEntity) {
         viewModelScope.launch {
             repository.deleteCustomOption(option)
+        }
+    }
+
+    fun setAppLanguage(lang: String) {
+        viewModelScope.launch { preferences.setAppLanguage(lang) }
+    }
+
+    fun setVitalsIntervalHours(hours: Int) {
+        val clamped = hours.coerceIn(1, 24)
+        viewModelScope.launch {
+            preferences.setVitalsIntervalHours(clamped)
+            val ar = sessionPrefs.value.appLanguage != "en"
+            showMessage(
+                if (ar) "تم تحديث فترة قياس العلامات: كل $clamped ساعة"
+                else "Vitals round interval set to every ${clamped}h"
+            )
         }
     }
 
@@ -436,8 +454,18 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun cancelAiRequest() {
+        activeAiJob?.cancel()
+        activeAiJob = null
+        _aiState.value = _aiState.value.copy(
+            isLoading = false,
+            loadingLabel = ""
+        )
+    }
+
     fun fetchAvailableGeminiModels(apiKey: String) {
-        viewModelScope.launch {
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
             _aiState.value = _aiState.value.copy(
                 isLoading = true,
                 loadingLabel = "Fetching models enabled on your key...",
@@ -461,34 +489,28 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun testGeminiConnection(apiKey: String, model: String) {
-        viewModelScope.launch {
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
             _aiState.value = _aiState.value.copy(isLoading = true, loadingLabel = "Testing Gemini API...", error = null, testResult = null)
             val result = geminiService.testConnection(apiKey, model)
             result.fold(
                 onSuccess = { msg ->
-                    _aiState.value = _aiState.value.copy(isLoading = false, testResult = msg, error = null)
+                    val slowHint = if ("hydrogen" in model.lowercase() || "pro" in model.lowercase()) {
+                        " (Note: Flash is much faster for Paper Scan)"
+                    } else ""
+                    _aiState.value = _aiState.value.copy(isLoading = false, testResult = "$msg$slowHint", error = null)
                 },
                 onFailure = { e ->
-                    // If the model returned 404 or is not enabled on this project, auto-discover the best working model on this key!
                     val errText = e.message.orEmpty()
-                    val shouldAutoDiscover = errText.contains("(404)") ||
-                        errText.contains("not found", ignoreCase = true) ||
-                        errText.contains("deprecated", ignoreCase = true)
-                    if (shouldAutoDiscover) {
+                    val isAuthOrOffline = errText.contains("(401)") ||
+                        errText.contains("(403)") ||
+                        errText.contains("Unable to resolve host", ignoreCase = true) ||
+                        errText.contains("Failed to connect", ignoreCase = true)
+                    if (!isAuthOrOffline) {
+                        _aiState.value = _aiState.value.copy(loadingLabel = "Testing fast Flash model...")
                         val modelsRes = geminiService.listAvailableModels(apiKey)
                         val discovered = modelsRes.getOrNull().orEmpty()
-                        val preferredOrder = listOf(
-                            "gemini-3.8-flash",
-                            "gemini-helium",
-                            "gemini-3.6-flash",
-                            "gemini-3.5-flash-lite",
-                            "gemini-4-hydrogen"
-                        )
-                        val best = preferredOrder.firstOrNull { it in discovered }
-                            ?: discovered.firstOrNull { "flash" in it && "lite" !in it }
-                            ?: discovered.firstOrNull { "helium" in it }
-                            ?: discovered.firstOrNull { "flash" in it }
-                            ?: discovered.firstOrNull()
+                        val best = GeminiClinicalService.pickFastFallbackModel(discovered, model)
                         if (best != null) {
                             val retry = geminiService.testConnection(apiKey, best)
                             retry.fold(
@@ -497,7 +519,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                                     _aiState.value = _aiState.value.copy(
                                         isLoading = false,
                                         availableModels = discovered,
-                                        testResult = "Auto-selected $best • $okMsg",
+                                        testResult = "Auto-switched to fast $best • $okMsg",
                                         error = null
                                     )
                                     return@launch
@@ -519,8 +541,13 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun scanHandwrittenSheetUris(uris: List<Uri>, focusRoomNumber: Int? = null) {
-        viewModelScope.launch {
+    fun scanHandwrittenSheetUris(
+        uris: List<Uri>,
+        focusRoomNumber: Int? = null,
+        doctorNote: String = ""
+    ) {
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
             val prefs = sessionPrefs.value
             _aiState.value = _aiState.value.copy(
                 isLoading = true,
@@ -539,6 +566,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
             val floor = activeFloor.value
             val allFloors = floors.value
             val activeCharts = activeFloorCharts.value
+            var fallbackUsed: String? = null
 
             val result = geminiService.analyzeHandwrittenSheets(
                 apiKey = prefs.geminiApiKey,
@@ -547,10 +575,19 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                 activeFloor = floor,
                 allFloors = allFloors,
                 activeCharts = activeCharts,
-                focusRoomNumber = focusRoomNumber
+                focusRoomNumber = focusRoomNumber,
+                doctorContextNote = doctorNote,
+                availableModels = _aiState.value.availableModels,
+                onFallbackModel = { fast ->
+                    fallbackUsed = fast
+                    _aiState.value = _aiState.value.copy(
+                        loadingLabel = "Primary model was slow — retrying quickly with $fast..."
+                    )
+                }
             )
             result.fold(
                 onSuccess = { extracted ->
+                    fallbackUsed?.let { fast -> preferences.setGeminiConfig(prefs.geminiApiKey, fast) }
                     _aiState.value = _aiState.value.copy(isLoading = false, extractionResult = extracted, error = null)
                 },
                 onFailure = { e ->
@@ -561,7 +598,8 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun processVoiceDictation(audioBytes: ByteArray, focusRoomNumber: Int? = null) {
-        viewModelScope.launch {
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
             val prefs = sessionPrefs.value
             _aiState.value = _aiState.value.copy(
                 isLoading = true,
@@ -582,7 +620,11 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                 activeFloor = floor,
                 allFloors = allFloors,
                 activeCharts = activeCharts,
-                focusRoomNumber = focusRoomNumber
+                focusRoomNumber = focusRoomNumber,
+                availableModels = _aiState.value.availableModels,
+                onFallbackModel = { fast ->
+                    _aiState.value = _aiState.value.copy(loadingLabel = "Switching to fast $fast...")
+                }
             )
             result.fold(
                 onSuccess = { extracted ->
@@ -596,7 +638,8 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun processClinicalTextNote(text: String, focusRoomNumber: Int? = null) {
-        viewModelScope.launch {
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
             val prefs = sessionPrefs.value
             _aiState.value = _aiState.value.copy(
                 isLoading = true,
@@ -616,7 +659,11 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                 activeFloor = floor,
                 allFloors = allFloors,
                 activeCharts = activeCharts,
-                focusRoomNumber = focusRoomNumber
+                focusRoomNumber = focusRoomNumber,
+                availableModels = _aiState.value.availableModels,
+                onFallbackModel = { fast ->
+                    _aiState.value = _aiState.value.copy(loadingLabel = "Switching to fast $fast...")
+                }
             )
             result.fold(
                 onSuccess = { extracted ->
@@ -661,7 +708,8 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun polishHandoverWithAi() {
-        viewModelScope.launch {
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
             val prefs = sessionPrefs.value
             val raw = buildCurrentSbarHandover()
             _aiState.value = _aiState.value.copy(isLoading = true, loadingLabel = "Polishing SBAR handover...", error = null)
@@ -693,7 +741,8 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         uris: List<Uri>,
         defaultRole: com.andalushospital.warddoctor.data.model.DoctorRole = com.andalushospital.warddoctor.data.model.DoctorRole.RESIDENT
     ) {
-        viewModelScope.launch {
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
             val prefs = sessionPrefs.value
             val label = if (defaultRole == com.andalushospital.warddoctor.data.model.DoctorRole.CONSULTANT) {
                 "Reading today's On-Call Consultants schedule..."
@@ -713,7 +762,16 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                 _aiState.value = _aiState.value.copy(isLoading = false, error = "Could not load selected photo.")
                 return@launch
             }
-            val result = geminiService.scanDoctorsSchedule(prefs.geminiApiKey, prefs.geminiModel, jpegList, defaultRole.name)
+            val result = geminiService.scanDoctorsSchedule(
+                apiKey = prefs.geminiApiKey,
+                model = prefs.geminiModel,
+                jpegPages = jpegList,
+                defaultRole = defaultRole.name,
+                availableModels = _aiState.value.availableModels,
+                onFallbackModel = { fast ->
+                    _aiState.value = _aiState.value.copy(loadingLabel = "Switching to fast $fast...")
+                }
+            )
             result.fold(
                 onSuccess = { parsed ->
                     _aiState.value = _aiState.value.copy(isLoading = false, residentScheduleResult = parsed, error = null)

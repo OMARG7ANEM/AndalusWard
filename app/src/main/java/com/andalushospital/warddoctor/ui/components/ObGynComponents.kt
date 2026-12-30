@@ -1,5 +1,7 @@
 package com.andalushospital.warddoctor.ui.components
 
+import android.app.DatePickerDialog
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bloodtype
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Card
@@ -24,19 +27,51 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.andalushospital.warddoctor.ui.i18n.L10n
+import com.andalushospital.warddoctor.ui.i18n.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.andalushospital.warddoctor.domain.ObstetricCalculator
 import com.andalushospital.warddoctor.ui.theme.CardExpressiveShape
 import com.andalushospital.warddoctor.ui.theme.ClinicalPalette
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.Locale
+
+/**
+ * Opens Android's native Calendar DatePicker bounded to valid LMP dates (past ~46 weeks up to today)
+ * and formats the chosen date cleanly as DD/MM/YYYY for instant GA & EDD calculation.
+ */
+fun openLmpDatePicker(
+    context: Context,
+    currentInput: String,
+    onDatePicked: (String) -> Unit
+) {
+    val today = LocalDate.now()
+    val initial = ObstetricCalculator.parseDate(currentInput) ?: today.minusWeeks(28)
+    val dialog = DatePickerDialog(
+        context,
+        { _, year, monthZeroBased, dayOfMonth ->
+            onDatePicked(String.format(Locale.US, "%02d/%02d/%04d", dayOfMonth, monthZeroBased + 1, year))
+        },
+        initial.year,
+        initial.monthValue - 1,
+        initial.dayOfMonth
+    )
+    val zone = ZoneId.systemDefault()
+    dialog.datePicker.maxDate = today.atTime(23, 59).atZone(zone).toInstant().toEpochMilli()
+    dialog.datePicker.minDate = today.minusDays(330).atStartOfDay(zone).toInstant().toEpochMilli()
+    dialog.show()
+}
 
 data class ObGynDraftState(
     val bloodGroupRh: String = "",
@@ -71,6 +106,7 @@ fun ObGynClerkingCard(
     modifier: Modifier = Modifier,
     compactMode: Boolean = false
 ) {
+    val context = LocalContext.current
     val isRhNeg = ObstetricCalculator.isRhNegative(state.bloodGroupRh)
     val obCalc = remember(state.lmpInput) { ObstetricCalculator.calculate(state.lmpInput) }
     val formula = state.formattedFormula
@@ -173,13 +209,26 @@ fun ObGynClerkingCard(
                 }
             }
 
-            // 2. LMP -> LIVE GESTATIONAL AGE (GA) & EDD
+            // 2. LMP -> LIVE GESTATIONAL AGE (GA) & EDD (WITH CALENDAR PICKER)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = state.lmpInput,
                     onValueChange = { onStateChange(state.copy(lmpInput = it)) },
                     label = { Text("LMP — أول يوم في آخر دورة (DD/MM/YYYY)") },
                     placeholder = { Text("e.g. 15/04/2026 or 2026-04-15") },
+                    trailingIcon = {
+                        IconButton(onClick = {
+                            openLmpDatePicker(context, state.lmpInput) { picked ->
+                                onStateChange(state.copy(lmpInput = picked))
+                            }
+                        }) {
+                            Icon(
+                                Icons.Rounded.CalendarMonth,
+                                contentDescription = "Pick from Calendar",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    },
                     shape = RoundedCornerShape(16.dp),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()

@@ -44,7 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.andalushospital.warddoctor.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -141,6 +141,34 @@ fun SettingsAndCustomizationScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+            // ==================== 0. LANGUAGE & MIXED ARABIC/ENGLISH TEXT ====================
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                shape = CardExpressiveShape,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "App Language • لغة التطبيق",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        if (prefs.appLanguage == "ar")
+                            "واجهة عربية بالكامل مع بقاء المصطلحات الطبية والأدوية بالإنجليزي. الكتابة المختلطة (عربي + إنجليزي) مدعومة تلقائياً في كل الخانات."
+                        else
+                            "Switch between Arabic (with English medical terms) and English anytime. Mixed Arabic + English text input is supported automatically everywhere.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    ExpressiveConnectedToggleRow(
+                        labels = listOf("العربية (مصطلحات إنجليزي)", "English"),
+                        selectedIndex = if (prefs.appLanguage == "ar") 0 else 1,
+                        onSelect = { idx -> viewModel.setAppLanguage(if (idx == 0) "ar" else "en") }
+                    )
+                }
+            }
+
             // ==================== 1. FREE GEMINI AI SETUP ====================
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -187,10 +215,10 @@ fun SettingsAndCustomizationScreen(
 
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         val presetModels = listOf(
-                            WardSessionPrefs.DEFAULT_GEMINI_MODEL to "Gemini 3.8 Flash (Fast & Free)",
-                            WardSessionPrefs.HELIUM_GEMINI_MODEL to "Gemini Helium (Latest Free)",
+                            WardSessionPrefs.DEFAULT_GEMINI_MODEL to "Gemini 3.8 Flash (Recommended • Fast)",
+                            WardSessionPrefs.HELIUM_GEMINI_MODEL to "Gemini Helium (Fast Free)",
                             WardSessionPrefs.LITE_GEMINI_MODEL to "Gemini 3.5 Flash-Lite (Ultra Fast)",
-                            WardSessionPrefs.PRO_GEMINI_MODEL to "Gemini 4 Hydrogen (Precision OCR)"
+                            WardSessionPrefs.PRO_GEMINI_MODEL to "Gemini 4 Hydrogen (Deep • Slower)"
                         )
                         presetModels.forEach { (id, label) ->
                             FilterChip(
@@ -219,22 +247,30 @@ fun SettingsAndCustomizationScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
+                    val isTesting = aiState.isLoading && (aiState.loadingLabel.contains("Testing", true) || aiState.loadingLabel.contains("Fetching", true))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
                             onClick = { viewModel.saveGeminiConfig(apiKey, selectedModel) },
                             modifier = Modifier.weight(1f)
                         ) { Text("Save AI Key") }
-                        FilledTonalButton(
-                            enabled = apiKey.isNotBlank() && !aiState.isLoading,
-                            onClick = {
-                                viewModel.saveGeminiConfig(apiKey, selectedModel)
-                                viewModel.testGeminiConnection(apiKey, selectedModel)
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            if (aiState.isLoading && (aiState.loadingLabel.contains("Testing", true) || aiState.loadingLabel.contains("Fetching", true))) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
+                        if (isTesting) {
+                            OutlinedButton(
+                                onClick = { viewModel.cancelAiRequest() },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Cancel")
+                            }
+                        } else {
+                            FilledTonalButton(
+                                enabled = apiKey.isNotBlank() && !aiState.isLoading,
+                                onClick = {
+                                    viewModel.saveGeminiConfig(apiKey, selectedModel)
+                                    viewModel.testGeminiConnection(apiKey, selectedModel)
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 Text("Test & Auto-Match")
                             }
                         }
@@ -414,11 +450,16 @@ fun SettingsAndCustomizationScreen(
                 }
             }
 
-            // ==================== 3.5. VITALS RED-FLAG THRESHOLDS ====================
+            // ==================== 3.5. VITALS ROUND INTERVAL & RED-FLAG THRESHOLDS ====================
             VitalsThresholdsEditorCard(
                 current = prefs.vitalThresholds,
+                vitalsIntervalHours = prefs.vitalsIntervalHours,
+                onSaveIntervalHours = { viewModel.setVitalsIntervalHours(it) },
                 onSave = { viewModel.saveVitalThresholds(it) },
-                onResetDefaults = { viewModel.saveVitalThresholds(com.andalushospital.warddoctor.domain.VitalAlertThresholds()) }
+                onResetDefaults = {
+                    viewModel.setVitalsIntervalHours(4)
+                    viewModel.saveVitalThresholds(com.andalushospital.warddoctor.domain.VitalAlertThresholds())
+                }
             )
 
             // ==================== 4. APPEARANCE & COLOR PALETTE (PIXELPLAYER STYLE) ====================
@@ -530,12 +571,16 @@ fun SettingsAndCustomizationScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VitalsThresholdsEditorCard(
     current: com.andalushospital.warddoctor.domain.VitalAlertThresholds,
+    vitalsIntervalHours: Int,
+    onSaveIntervalHours: (Int) -> Unit,
     onSave: (com.andalushospital.warddoctor.domain.VitalAlertThresholds) -> Unit,
     onResetDefaults: () -> Unit
 ) {
+    val ar = com.andalushospital.warddoctor.ui.i18n.L10n.isArabic
     var highSbp by remember(current) { mutableStateOf(current.highSbp.toString()) }
     var highDbp by remember(current) { mutableStateOf(current.highDbp.toString()) }
     var lowSbp by remember(current) { mutableStateOf(current.lowSbp.toString()) }
@@ -566,6 +611,31 @@ private fun VitalsThresholdsEditorCard(
                     color = ClinicalPalette.criticalFg
                 )
                 TextButton(onClick = onResetDefaults) { Text("Reset") }
+            }
+            Text(
+                if (ar) "فترة قياس العلامات بين كل لفة والتانية (الافتراضي في الأندلس كل 4 ساعات):"
+                else "Vitals Round Interval (default 4h at Al-Andalus Hospital):",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(1, 2, 3, 4, 6, 8, 12).forEach { hrs ->
+                    FilterChip(
+                        selected = vitalsIntervalHours == hrs,
+                        onClick = { onSaveIntervalHours(hrs) },
+                        label = {
+                            Text(
+                                if (ar) {
+                                    if (hrs == 4) "كل 4 س (الأندلس)" else "كل $hrs س"
+                                } else {
+                                    if (hrs == 4) "4h (Default)" else "${hrs}h"
+                                },
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    )
+                }
             }
             Text(
                 "Customize exact limits that turn a patient's card RED with a 'VITALS ALERT — NOTIFY DR' tag (works for manual entry, Vitals Round, AI Voice, and Paper Scans).",

@@ -65,7 +65,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.andalushospital.warddoctor.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -525,6 +525,15 @@ fun FloorBoardScreen(
             }
 
             // MAIN CONTENT: Expressive Visual Room Map OR Clean Scannable Patient Cards
+            val dialDoctor = remember(context) {
+                { phone: String ->
+                    if (phone.isNotBlank()) {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")))
+                        }
+                    }
+                }
+            }
             if (isGridView) {
                 val roomChartMap = remember(charts) { charts.associateBy { it.patient.roomNumber } }
                 LazyVerticalGrid(
@@ -534,10 +543,11 @@ fun FloorBoardScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(activeFloor.roomNumbers, key = { it }) { roomNum ->
+                    items(activeFloor.roomNumbers, key = { it }, contentType = { "room_tile" }) { roomNum ->
                         val chart = roomChartMap[roomNum]
-                        val hasAlert = chart != null &&
-                            VitalAlertEvaluator.evaluate(chart.latestVital, thresholds).hasAlert
+                        val hasAlert = remember(chart?.latestVital, thresholds) {
+                            chart != null && VitalAlertEvaluator.evaluate(chart.latestVital, thresholds).hasAlert
+                        }
                         RoomGridTile(
                             roomNumber = roomNum,
                             chart = chart,
@@ -582,8 +592,10 @@ fun FloorBoardScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(filteredCharts, key = { it.patient.id }) { chart ->
-                            val alertReport = VitalAlertEvaluator.evaluate(chart.latestVital, thresholds)
+                        items(filteredCharts, key = { it.patient.id }, contentType = { "patient_card" }) { chart ->
+                            val alertReport = remember(chart.latestVital, thresholds) {
+                                VitalAlertEvaluator.evaluate(chart.latestVital, thresholds)
+                            }
                             PatientFloorCard(
                                 chart = chart,
                                 alertReport = alertReport,
@@ -592,13 +604,7 @@ fun FloorBoardScreen(
                                 onQuickEvent = { quickEventChart = chart },
                                 onQuickCallDoctor = { quickCallChart = chart },
                                 onQuickVoice = { onOpenAiHub(chart.patient.roomNumber) },
-                                onDialDoctor = { phone ->
-                                    if (phone.isNotBlank()) {
-                                        runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")))
-                                        }
-                                    }
-                                }
+                                onDialDoctor = dialDoctor
                             )
                         }
                     }
@@ -961,13 +967,33 @@ private fun PatientFloorCard(
                             append(chart.displaySpecialty)
                             if (p.isPostIcu && !chart.displaySpecialty.contains("ICU", true)) append(" • Post-ICU")
                             if (p.careStatus != CareStatus.ADMITTED) append(" • ${p.careStatus.label}")
-                            if (p.attendingDoctorName.isNotBlank()) append(" • ${p.attendingDoctorName}")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (p.attendingDoctorName.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(top = 2.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Badge,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = p.attendingDoctorName,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 2
+                            )
+                        }
+                    }
                 }
 
                 if (p.attendingDoctorPhone.isNotBlank()) {
@@ -986,7 +1012,13 @@ private fun PatientFloorCard(
                 com.andalushospital.warddoctor.domain.ObstetricCalculator.compactSummaryPill(p.lmpDateIso)
             }
             val isRhNeg = com.andalushospital.warddoctor.domain.ObstetricCalculator.isRhNegative(p.bloodGroupRh)
-            val hasObAlert = isRhNeg || p.obVaginalBleeding || p.obLiquorLeak || p.obAbdominalPain ||
+            val isObMissingRh = p.bloodGroupRh.isBlank() && (
+                p.specialty == Specialty.OB_GYN ||
+                    p.customSpecialtyLabel.contains("ob", ignoreCase = true) ||
+                    p.customSpecialtyLabel.contains("gyn", ignoreCase = true) ||
+                    p.customSpecialtyLabel.contains("نسا", ignoreCase = true)
+                )
+            val hasObAlert = isRhNeg || isObMissingRh || p.obVaginalBleeding || p.obLiquorLeak || p.obAbdominalPain ||
                 p.obFetalMovement.equals("Reduced", true) || p.obFetalMovement.equals("Absent", true)
             val hasFlags = p.allergies.isNotBlank() || p.isNpo || p.isOnAnticoagulant ||
                 p.isFallRisk || chart.customTagList.isNotEmpty() || chart.totalUnchartedPaperItems > 0 ||
@@ -1005,6 +1037,13 @@ private fun PatientFloorCard(
                         )
                     } else if (p.bloodGroupRh.isNotBlank()) {
                         ClinicalPill("Blood: ${p.bloodGroupRh}", ClinicalPalette.bloodBg, ClinicalPalette.bloodFg)
+                    } else if (isObMissingRh) {
+                        ClinicalPill(
+                            if (com.andalushospital.warddoctor.ui.i18n.L10n.isArabic) "فصيلة / Rh غير مسجّل" else "Rh Missing",
+                            ClinicalPalette.watchBg,
+                            ClinicalPalette.watchFg,
+                            icon = Icons.Rounded.Warning
+                        )
                     }
                     if (obSummaryPill != null) {
                         val obFormula = com.andalushospital.warddoctor.domain.ObstetricCalculator.formatObstetricFormula(
@@ -1191,7 +1230,7 @@ private fun RoomGridTile(
             onClick = onClick,
             shape = CardExpressiveShape,
             color = MaterialTheme.colorScheme.surfaceContainer,
-            modifier = Modifier.height(114.dp)
+            modifier = Modifier.height(132.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -1224,7 +1263,7 @@ private fun RoomGridTile(
             color = acBg,
             contentColor = acFg,
             border = if (hasVitalAlert) BorderStroke(1.5.dp, ClinicalPalette.criticalAccent) else null,
-            modifier = Modifier.height(114.dp)
+            modifier = Modifier.height(132.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -1270,6 +1309,27 @@ private fun RoomGridTile(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (p.attendingDoctorName.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Badge,
+                                contentDescription = null,
+                                modifier = Modifier.size(12.dp),
+                                tint = acFg
+                            )
+                            Text(
+                                p.attendingDoctorName,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = acFg,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                     val v = chart.latestVital
                     Text(
                         text = when {

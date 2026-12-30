@@ -9,11 +9,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -33,7 +35,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
+import com.andalushospital.warddoctor.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -43,7 +45,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.andalushospital.warddoctor.data.entity.ClinicalEventEntity
@@ -133,11 +139,14 @@ fun AdmitPatientDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.fillMaxWidth(0.94f),
         title = { Text("Admit Patient — ${floor.title}") },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 520.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -541,22 +550,49 @@ fun QuickVitalsDialog(
         )
     }
 
+    val focusManager = LocalFocusManager.current
+    val sbpFocus = remember { FocusRequester() }
+    val dbpFocus = remember { FocusRequester() }
+    val hrFocus = remember { FocusRequester() }
+    val spo2Focus = remember { FocusRequester() }
+    val tempFocus = remember { FocusRequester() }
+    val rbsFocus = remember { FocusRequester() }
+    val rrFocus = remember { FocusRequester() }
+    val painFocus = remember { FocusRequester() }
+    val notesFocus = remember { FocusRequester() }
+
+    fun moveTo(target: FocusRequester): KeyboardActions = KeyboardActions(
+        onNext = { runCatching { target.requestFocus() } },
+        onDone = { runCatching { target.requestFocus() } }
+    )
+
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.fillMaxWidth(0.94f),
         title = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("Room ${chart.patient.roomNumber} — Vitals", fontWeight = FontWeight.Bold)
                 Text(
                     "${chart.patient.fullName} • ${chart.displaySpecialty}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (chart.patient.attendingDoctorName.isNotBlank()) {
+                    Text(
+                        chart.patient.attendingDoctorName,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 520.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -579,18 +615,20 @@ fun QuickVitalsDialog(
                         onValueChange = { sbp = it.filter { c -> c.isDigit() }.take(3) },
                         label = { Text("BP Sys") },
                         placeholder = { Text(last?.bpSystolic?.toString() ?: "120") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                        keyboardActions = moveTo(dbpFocus),
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).focusRequester(sbpFocus)
                     )
                     OutlinedTextField(
                         value = dbp,
                         onValueChange = { dbp = it.filter { c -> c.isDigit() }.take(3) },
                         label = { Text("BP Dia") },
                         placeholder = { Text(last?.bpDiastolic?.toString() ?: "80") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                        keyboardActions = moveTo(hrFocus),
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).focusRequester(dbpFocus)
                     )
                 }
 
@@ -601,18 +639,30 @@ fun QuickVitalsDialog(
                         onValueChange = { hr = it.filter { c -> c.isDigit() }.take(3) },
                         label = { Text("Pulse (HR)") },
                         placeholder = { Text(last?.heartRate?.toString() ?: "80") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                        keyboardActions = moveTo(spo2Focus),
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).focusRequester(hrFocus)
                     )
                     OutlinedTextField(
                         value = spo2,
                         onValueChange = { spo2 = it.filter { c -> c.isDigit() }.take(3) },
                         label = { Text("SpO2 %") },
                         placeholder = { Text(last?.spo2?.toString() ?: "98") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = if (showOptional) ImeAction.Next else ImeAction.Done
+                        ),
+                        keyboardActions = if (showOptional) {
+                            moveTo(tempFocus)
+                        } else {
+                            KeyboardActions(
+                                onNext = { focusManager.clearFocus() },
+                                onDone = { focusManager.clearFocus() }
+                            )
+                        },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).focusRequester(spo2Focus)
                     )
                 }
 
@@ -664,18 +714,20 @@ fun QuickVitalsDialog(
                                 onValueChange = { temp = it.filter { c -> c.isDigit() || c == '.' }.take(4) },
                                 label = { Text("Temp °C") },
                                 placeholder = { Text("36.8") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                                keyboardActions = moveTo(rbsFocus),
                                 singleLine = true,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).focusRequester(tempFocus)
                             )
                             OutlinedTextField(
                                 value = rbs,
                                 onValueChange = { rbs = it.filter { c -> c.isDigit() }.take(3) },
                                 label = { Text("RBS") },
                                 placeholder = { Text("mg/dL") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                                keyboardActions = moveTo(rrFocus),
                                 singleLine = true,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).focusRequester(rbsFocus)
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -683,17 +735,19 @@ fun QuickVitalsDialog(
                                 value = rr,
                                 onValueChange = { rr = it.filter { c -> c.isDigit() }.take(2) },
                                 label = { Text("RR /min") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                                keyboardActions = moveTo(painFocus),
                                 singleLine = true,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).focusRequester(rrFocus)
                             )
                             OutlinedTextField(
                                 value = pain,
                                 onValueChange = { pain = it.filter { c -> c.isDigit() }.take(2) },
                                 label = { Text("Pain 0–10") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                                keyboardActions = moveTo(notesFocus),
                                 singleLine = true,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).focusRequester(painFocus)
                             )
                         }
                         ClinicalTimeInputRow(
@@ -705,8 +759,10 @@ fun QuickVitalsDialog(
                             value = notes,
                             onValueChange = { notes = it },
                             label = { Text("Note (e.g. UOP, drain, symptom)") },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().focusRequester(notesFocus)
                         )
                     }
                 }

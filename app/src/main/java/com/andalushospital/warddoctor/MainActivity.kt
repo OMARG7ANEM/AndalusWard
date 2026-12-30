@@ -24,7 +24,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.andalushospital.warddoctor.ui.i18n.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -46,6 +46,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.andalushospital.warddoctor.ui.WardViewModel
+import com.andalushospital.warddoctor.ui.i18n.L10n
 import com.andalushospital.warddoctor.ui.screens.AiAssistantScreen
 import com.andalushospital.warddoctor.ui.screens.FloorBoardScreen
 import com.andalushospital.warddoctor.ui.screens.HandoverAndTeamScreen
@@ -70,17 +71,48 @@ private object Routes {
 }
 
 class MainActivity : ComponentActivity() {
+
+    /** Request highest refresh rate at native panel resolution (120 Hz on modern Android screens). */
+    private fun requestSmoothestDisplayMode() {
+        runCatching {
+            val d = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val current = d.mode
+            val sameResModes = d.supportedModes.filter {
+                it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight
+            }
+            val best = (sameResModes.ifEmpty { d.supportedModes.toList() })
+                .maxByOrNull { it.refreshRate } ?: return
+            val lp = window.attributes
+            lp.preferredDisplayModeId = best.modeId
+            lp.preferredRefreshRate = best.refreshRate
+            window.attributes = lp
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        requestSmoothestDisplayMode()
         setContent {
             val viewModel: WardViewModel = viewModel()
             val prefs by viewModel.sessionPrefs.collectAsState()
-            AndalusWardTheme(
-                themeMode = prefs.themeMode,
-                colorPalette = prefs.colorPalette
+            val arabic = prefs.appLanguage == "ar"
+            L10n.isArabic = arabic
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalLayoutDirection provides
+                    if (arabic) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr
             ) {
-                AndalusWardRoot(viewModel = viewModel)
+                AndalusWardTheme(
+                    themeMode = prefs.themeMode,
+                    colorPalette = prefs.colorPalette
+                ) {
+                    AndalusWardRoot(viewModel = viewModel)
+                }
             }
         }
     }
@@ -104,12 +136,12 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
 
     LaunchedEffect(snackbarMsg) {
         snackbarMsg?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
+            snackbarHostState.showSnackbar(L10n.tr(msg))
             viewModel.consumeMessage()
         }
     }
 
-    val topLevelRoutes = setOf(Routes.FLOOR, Routes.VITALS, Routes.TODO, Routes.HANDOVER)
+    val topLevelRoutes = remember { setOf(Routes.FLOOR, Routes.VITALS, Routes.TODO, Routes.HANDOVER) }
     val showBottomBar = currentRoute in topLevelRoutes
 
     val navItemColors = NavigationBarItemDefaults.colors(
@@ -234,7 +266,11 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
         ) {
             NavHost(
                 navController = navController,
-                startDestination = Routes.FLOOR
+                startDestination = Routes.FLOOR,
+                enterTransition = { androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(140)) },
+                exitTransition = { androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(110)) },
+                popEnterTransition = { androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(140)) },
+                popExitTransition = { androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(110)) }
             ) {
                 composable(Routes.FLOOR) {
                     FloorBoardScreen(

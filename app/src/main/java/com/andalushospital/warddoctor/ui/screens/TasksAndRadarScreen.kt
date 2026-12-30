@@ -32,7 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.andalushospital.warddoctor.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -81,6 +81,7 @@ fun TasksAndRadarScreen(
 
     val openTasks = remember(tasks) { tasks.filter { !it.isCompleted } }
     val completedTasks = remember(tasks) { tasks.filter { it.isCompleted } }
+    val patientById = remember(charts) { charts.associate { it.patient.id to it.patient } }
 
     val unchartedPaperMeds = remember(charts) {
         charts.flatMap { c ->
@@ -201,11 +202,12 @@ fun TasksAndRadarScreen(
                         )
                     } else {
                         val now = System.currentTimeMillis()
+                        val orderedTasks = remember(openTasks, completedTasks) { openTasks + completedTasks }
                         LazyColumn(
                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            items(openTasks + completedTasks, key = { it.id }) { task ->
+                            items(orderedTasks, key = { it.id }, contentType = { "task_row" }) { task ->
                                 val isOverdue = !task.isCompleted && task.dueAt != null && task.dueAt < now
                                 Card(
                                     onClick = { task.patientId?.let(onOpenPatient) },
@@ -255,6 +257,22 @@ fun TasksAndRadarScreen(
                                                 fontWeight = FontWeight.Bold,
                                                 textDecoration = if (task.isCompleted) TextDecoration.LineThrough else TextDecoration.None
                                             )
+                                            patientById[task.patientId]?.let { tp ->
+                                                if (tp.attendingDoctorName.isNotBlank()) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Icon(Icons.Rounded.Badge, contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
+                                                        Text(
+                                                            "${tp.fullName} • ${tp.attendingDoctorName}",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                    }
+                                                }
+                                            }
                                             if (task.details.isNotBlank()) {
                                                 Text(task.details, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
@@ -302,7 +320,7 @@ fun TasksAndRadarScreen(
                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            items(unchartedPaperMeds, key = { "med_${it.second.id}" }) { (patient, med) ->
+                            items(unchartedPaperMeds, key = { "med_${it.second.id}" }, contentType = { "paper_med" }) { (patient, med) ->
                                 Card(
                                     onClick = { onOpenPatient(patient.id) },
                                     shape = CardExpressiveShape,
@@ -314,7 +332,7 @@ fun TasksAndRadarScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Checkbox(checked = false, onCheckedChange = { viewModel.toggleMedicationPaper(med) })
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                             Text(
                                                 "Room ${patient.roomNumber} • Write on ${med.sheetType.shortLabel}",
                                                 style = MaterialTheme.typography.labelMedium,
@@ -322,12 +340,16 @@ fun TasksAndRadarScreen(
                                                 fontWeight = FontWeight.Bold
                                             )
                                             Text("${med.drugName} ${med.dose} ${med.route} ${med.frequency}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                            Text(patient.fullName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(
+                                                if (patient.attendingDoctorName.isNotBlank()) "${patient.fullName} • ${patient.attendingDoctorName}" else patient.fullName,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
                                         }
                                     }
                                 }
                             }
-                            items(unchartedPaperOrders, key = { "ord_${it.second.id}" }) { (patient, ord) ->
+                            items(unchartedPaperOrders, key = { "ord_${it.second.id}" }, contentType = { "paper_ord" }) { (patient, ord) ->
                                 Card(
                                     onClick = { onOpenPatient(patient.id) },
                                     shape = CardExpressiveShape,
@@ -339,7 +361,7 @@ fun TasksAndRadarScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Checkbox(checked = false, onCheckedChange = { viewModel.toggleOrderPaper(ord) })
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                             Text(
                                                 "Room ${patient.roomNumber} • Write ${ord.category.label} Form",
                                                 style = MaterialTheme.typography.labelMedium,
@@ -347,12 +369,16 @@ fun TasksAndRadarScreen(
                                                 fontWeight = FontWeight.Bold
                                             )
                                             Text(ord.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                            Text(patient.fullName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(
+                                                if (patient.attendingDoctorName.isNotBlank()) "${patient.fullName} • ${patient.attendingDoctorName}" else patient.fullName,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
                                         }
                                     }
                                 }
                             }
-                            items(missingAdmissionSheets, key = { "chart_${it.patient.id}" }) { chart ->
+                            items(missingAdmissionSheets, key = { "chart_${it.patient.id}" }, contentType = { "paper_adm" }) { chart ->
                                 val p = chart.patient
                                 Card(
                                     onClick = { onOpenPatient(p.id) },
@@ -366,8 +392,11 @@ fun TasksAndRadarScreen(
                                     ) {
                                         Icon(Icons.Rounded.Description, contentDescription = null, tint = ClinicalPalette.watchFg)
                                         Spacer(Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                             Text("Room ${p.roomNumber} • ${p.fullName}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                            if (p.attendingDoctorName.isNotBlank()) {
+                                                Text(p.attendingDoctorName, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                            }
                                             Text(
                                                 if (!p.admissionSheetWritten) "Admission History Sheet not marked written"
                                                 else "Post-Op Drug Sheet not marked transcribed",
@@ -394,7 +423,7 @@ fun TasksAndRadarScreen(
                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            items(pendingOrdersAll, key = { it.second.id }) { (patient, ord) ->
+                            items(pendingOrdersAll, key = { it.second.id }, contentType = { "order_card" }) { (patient, ord) ->
                                 val isUrgentOrder = ord.consultCallOutcome == "No Answer" || ord.isCriticalResult
                                 Card(
                                     onClick = { onOpenPatient(patient.id) },
@@ -416,6 +445,15 @@ fun TasksAndRadarScreen(
                                             ClinicalPill(ord.status.label, ClinicalPalette.watchBg, ClinicalPalette.watchFg)
                                         }
                                         Text("${ord.title} — ${patient.fullName}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                        if (patient.attendingDoctorName.isNotBlank()) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Badge, contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
+                                                Text(patient.attendingDoctorName, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                            }
+                                        }
                                         if (ord.category == OrderCategory.CONSULT) {
                                             Text(
                                                 buildString {
