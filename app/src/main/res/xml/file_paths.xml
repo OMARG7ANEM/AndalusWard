@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="ai_scans" path="ai_scans/" />
+    <cache-path name="ai_audio" path="ai_audio/" />
+</paths>
