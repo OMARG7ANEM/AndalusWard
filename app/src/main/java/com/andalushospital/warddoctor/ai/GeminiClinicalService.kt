@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -23,11 +24,13 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Direct REST client for Google Gemini Multimodal API (free tier available at aistudio.google.com).
- * Supports:
+ * Supports both new AQ. Authorization keys and standard AIza keys via x-goog-api-key header.
+ * Features:
  * 1) High-precision Handwritten Clinical Paper / Handover Sheet OCR (1..N photos)
  * 2) Bilingual Egyptian Arabic + English Medical Voice Dictation (native audio understanding)
  * 3) Pasted / Typed Clinical Handover Text Parsing
- * 4) SBAR Handover Polish
+ * 4) On-Call Residents & Consultants Schedule OCR
+ * 5) SBAR Handover Polish
  */
 class GeminiClinicalService {
 
@@ -45,8 +48,58 @@ class GeminiClinicalService {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
+    private fun sanitizeApiKey(raw: String): String =
+        raw.trim().trim('"', '\'').replace("\n", "").replace("\r", "")
+
+    suspend fun listAvailableModels(apiKey: String): Result<List<String>> = withContext(Dispatchers.IO) {
+        val cleanKey = sanitizeApiKey(apiKey)
+        if (cleanKey.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Please enter your Gemini API key first."))
+        }
+        runCatching {
+            val request = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100")
+                .header("x-goog-api-key", cleanKey)
+                .get()
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val errMsg = runCatching {
+                        json.parseToJsonElement(bodyStr).jsonObject["error"]
+                            ?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
+                    }.getOrNull()
+                    val hint = if (response.code == 401) {
+                        " (Note: newly created AQ. keys in AI Studio can take ~1 minute to activate — retry shortly.)"
+                    } else ""
+                    throw IllegalStateException("Gemini API Error (${response.code}): ${errMsg ?: bodyStr.take(250)}$hint")
+                }
+                val root = json.parseToJsonElement(bodyStr).jsonObject
+                val modelsArr = root["models"]?.jsonArray ?: return@use emptyList()
+                val excludedTokens = listOf(
+                    "tts", "embedding", "imagen", "veo", "aqa", "live",
+                    "transcribe", "decision", "robotics", "image", "nano-banana",
+                    "omni", "lyria", "genie", "computer-use"
+                )
+                modelsArr.mapNotNull { elem ->
+                    val obj = elem.jsonObject
+                    val methods = obj["supportedGenerationMethods"]?.jsonArray
+                        ?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+                    if ("generateContent" !in methods) return@mapNotNull null
+                    val rawName = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                    val id = rawName.removePrefix("models/")
+                    if (!id.startsWith("gemini-")) return@mapNotNull null
+                    if (excludedTokens.any { it in id.lowercase() }) return@mapNotNull null
+                    id
+                }.sortedDescending()
+            }
+        }
+    }
+
     suspend fun testConnection(apiKey: String, model: String): Result<String> = withContext(Dispatchers.IO) {
-        if (apiKey.isBlank()) {
+        val cleanKey = sanitizeApiKey(apiKey)
+        if (cleanKey.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Please enter your Gemini API key first."))
         }
         runCatching {
@@ -59,8 +112,9 @@ class GeminiClinicalService {
                     })
                 })
             }
-            val text = executeGeminiRequest(apiKey, model, payload)
-            "Connected to $model (${text.trim().take(32)})"
+            val cleanModel = model.trim().removePrefix("models/").ifBlank { "gemini-3.8-flash" }
+            val text = executeGeminiRequest(cleanKey, cleanModel, payload)
+            "Connected to $cleanModel (${text.trim().take(32)})"
         }
     }
 
@@ -297,10 +351,12 @@ class GeminiClinicalService {
         model: String,
         payload: JsonObject
     ): String {
-        val cleanModel = model.trim().ifBlank { "gemini-2.5-flash" }
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent?key=${apiKey.trim()}"
+        val cleanKey = sanitizeApiKey(apiKey)
+        val cleanModel = model.trim().removePrefix("models/").ifBlank { "gemini-3.8-flash" }
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent"
         val request = Request.Builder()
             .url(url)
+            .header("x-goog-api-key", cleanKey)
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
 
@@ -311,7 +367,12 @@ class GeminiClinicalService {
                     json.parseToJsonElement(bodyStr).jsonObject["error"]
                         ?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
                 }.getOrNull()
-                throw IllegalStateException("Gemini API Error (${response.code}): ${errMsg ?: bodyStr.take(250)}")
+                val hint = when (response.code) {
+                    404 -> " (Tip: Open Settings -> Clinical AI Setup and tap 'Test & Auto-Match' or 'Fetch My Models'.)"
+                    401 -> " (Tip: Newly created AQ. keys in AI Studio can take ~1 minute to activate — wait briefly and retry.)"
+                    else -> ""
+                }
+                throw IllegalStateException("Gemini API Error (${response.code}): ${errMsg ?: bodyStr.take(250)}$hint")
             }
             val root = json.parseToJsonElement(bodyStr).jsonObject
             val candidates = root["candidates"]?.jsonArray
@@ -320,7 +381,11 @@ class GeminiClinicalService {
                 ?: throw IllegalStateException("Gemini returned empty response.")
             val respParts = first["content"]?.jsonObject?.get("parts")?.jsonArray
                 ?: throw IllegalStateException("Gemini response had no content parts.")
-            return respParts.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+            val nonThoughtParts = respParts.filter {
+                it.jsonObject["thought"]?.jsonPrimitive?.booleanOrNull != true
+            }
+            val effectiveParts = nonThoughtParts.ifEmpty { respParts }
+            return effectiveParts.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
                 .joinToString("\n")
                 .trim()
         }

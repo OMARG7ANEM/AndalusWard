@@ -117,6 +117,20 @@ data class PatientEntity(
     val isFallRisk: Boolean = false,
     val isOnAnticoagulant: Boolean = false,
 
+    // Blood Group / Rh & OB-GYN (LMP -> Gestational Age & EDD + Structured Obstetric History)
+    val bloodGroupRh: String = "",
+    val lmpDateIso: String = "",
+    val obstetricSummary: String = "",
+    val obGravida: Int = 0,
+    val obNvdCount: Int = 0,
+    val obCsCount: Int = 0,
+    val obAbortionCount: Int = 0,
+    val obLiquorLeak: Boolean = false,
+    val obVaginalBleeding: Boolean = false,
+    val obAbdominalPain: Boolean = false,
+    val obFetalMovement: String = "", // "", "Good", "Reduced", "Absent"
+    val obNotes: String = "",
+
     // Admission History & Examination Sheet
     val chiefComplaint: String = "",
     val hpi: String = "",

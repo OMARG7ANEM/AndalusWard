@@ -8,6 +8,7 @@ import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,18 +20,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.EventNote
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Badge
@@ -49,6 +54,11 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TableRows
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Badge
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -67,13 +77,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -90,6 +98,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.andalushospital.warddoctor.data.entity.ClinicalOrderEntity
@@ -99,21 +110,32 @@ import com.andalushospital.warddoctor.data.model.AcuityLevel
 import com.andalushospital.warddoctor.data.model.CareStatus
 import com.andalushospital.warddoctor.data.model.CustomOptionType
 import com.andalushospital.warddoctor.data.model.DoctorRole
+import com.andalushospital.warddoctor.data.model.Gender
 import com.andalushospital.warddoctor.data.model.MedicationSheetType
 import com.andalushospital.warddoctor.data.model.OrderCategory
 import com.andalushospital.warddoctor.data.model.PatientFullChart
+import com.andalushospital.warddoctor.data.model.Specialty
 import com.andalushospital.warddoctor.data.model.TaskCategory
 import com.andalushospital.warddoctor.domain.ClinicalTimeUtils
 import com.andalushospital.warddoctor.domain.ClinicalTimelineBuilder
+import com.andalushospital.warddoctor.domain.ObstetricCalculator
+import com.andalushospital.warddoctor.domain.SbarHandoverGenerator
 import com.andalushospital.warddoctor.domain.TimelineCategory
 import com.andalushospital.warddoctor.ui.WardViewModel
 import com.andalushospital.warddoctor.ui.components.ClinicalPill
 import com.andalushospital.warddoctor.ui.components.ClinicalTimeInputRow
+import com.andalushospital.warddoctor.ui.components.ExpressiveConnectedToggleRow
+import com.andalushospital.warddoctor.ui.components.ExpressivePillTab
+import com.andalushospital.warddoctor.ui.components.ExpressiveTonalIconButton
+import com.andalushospital.warddoctor.ui.components.ExpressiveWorkspaceSheet
 import com.andalushospital.warddoctor.ui.components.News2Badge
+import com.andalushospital.warddoctor.ui.components.ObGynClerkingCard
+import com.andalushospital.warddoctor.ui.components.ObGynDraftState
 import com.andalushospital.warddoctor.ui.components.QuickActionChip
 import com.andalushospital.warddoctor.ui.components.SectionHeader
 import com.andalushospital.warddoctor.ui.components.VitalMetricCell
 import com.andalushospital.warddoctor.ui.components.VitalsTrendChart
+import com.andalushospital.warddoctor.ui.theme.CardExpressiveShape
 import com.andalushospital.warddoctor.ui.theme.ClinicalPalette
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -126,6 +148,7 @@ fun PatientChartScreen(
     onOpenResidentsSheet: () -> Unit
 ) {
     val context = LocalContext.current
+    val prefs by viewModel.sessionPrefs.collectAsState()
     val chart by remember(patientId) { viewModel.observePatientChart(patientId) }.collectAsState(initial = null)
     val activeFloor by viewModel.activeFloor.collectAsState()
     val floors by viewModel.floors.collectAsState()
@@ -148,11 +171,12 @@ fun PatientChartScreen(
     val currentChart = chart
     if (currentChart == null) {
         Scaffold(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
             topBar = {
                 TopAppBar(
                     navigationIcon = {
                         IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                         }
                     },
                     title = { Text("Patient Chart") }
@@ -169,6 +193,22 @@ fun PatientChartScreen(
     val p = currentChart.patient
     val patientFloorTitle = floors.firstOrNull { it.floorNumber == p.floorNumber }?.title ?: activeFloor.title
 
+    fun sharePatientWhatsAppSbar() {
+        val msg = SbarHandoverGenerator.generateSinglePatientWhatsAppUpdate(
+            hospitalName = prefs.hospitalName,
+            floorTitle = patientFloorTitle,
+            chart = currentChart,
+            thresholds = prefs.vitalThresholds
+        )
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Patient SBAR", msg))
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, msg)
+        }
+        context.startActivity(Intent.createChooser(intent, "Send Case Update via WhatsApp"))
+    }
+
     // Auto-lookup today's On-Call Resident for this patient's specialty (Sign-Under helper!)
     val signUnderResident = remember(doctors, p.specialty, p.customSpecialtyLabel, p.residentName) {
         doctors.firstOrNull {
@@ -178,217 +218,282 @@ fun PatientChartScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                title = {
-                    Column {
-                        Text(
-                            text = "Room ${p.roomNumber} — ${p.fullName}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${currentChart.displaySpecialty} • ${p.age}${p.gender.shortLabel} • ${p.attendingDoctorName.ifBlank { "No Attending" }}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                },
-                actions = {
-                    FilledTonalIconButton(onClick = { onOpenAiForRoom(p.roomNumber) }) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = "AI Voice / Scan for Room")
-                    }
-                    IconButton(onClick = onOpenResidentsSheet) {
-                        Icon(Icons.Default.Badge, contentDescription = "On-Call Team")
-                    }
-                    Box {
-                        IconButton(onClick = { showMoreMenu = true }) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "More")
-                        }
-                        DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Transfer to Another Room") },
-                                onClick = {
-                                    showMoreMenu = false
-                                    showTransferDialog = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Discharge & Clear Room", color = MaterialTheme.colorScheme.error) },
-                                onClick = {
-                                    showMoreMenu = false
-                                    showDischargeConfirm = true
-                                }
-                            )
-                        }
-                    }
-                }
-            )
-        }
-    ) { innerPadding ->
-        Column(
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        // 1. EXPRESSIVE TOP BAR ON TONAL CANVAS
+        Row(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Compact Sticky Clinical Context Header
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (p.primaryDiagnosis.isNotBlank()) {
-                        Text(
-                            text = p.primaryDiagnosis,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        val (acBg, acFg) = ClinicalPalette.acuityColors(p.acuity)
-                        ClinicalPill(
-                            text = p.acuity.label,
-                            containerColor = acBg,
-                            contentColor = acFg,
-                            modifier = Modifier.clickable {
-                                val next = when (p.acuity) {
-                                    AcuityLevel.STABLE -> AcuityLevel.WATCH
-                                    AcuityLevel.WATCH -> AcuityLevel.CRITICAL
-                                    AcuityLevel.CRITICAL -> AcuityLevel.STABLE
-                                }
-                                viewModel.updatePatient(p.copy(acuity = next))
-                            }
-                        )
-                        val (stBg, stFg) = ClinicalPalette.statusColors(p.careStatus)
-                        var showStatusMenu by remember { mutableStateOf(false) }
-                        Box {
-                            ClinicalPill(
-                                text = "${p.careStatus.label} ▾",
-                                containerColor = stBg,
-                                contentColor = stFg,
-                                modifier = Modifier.clickable { showStatusMenu = true }
-                            )
-                            DropdownMenu(expanded = showStatusMenu, onDismissRequest = { showStatusMenu = false }) {
-                                listOf(
-                                    CareStatus.ADMITTED,
-                                    CareStatus.FROM_ER,
-                                    CareStatus.PRE_OP,
-                                    CareStatus.IN_OR,
-                                    CareStatus.POST_OP,
-                                    CareStatus.POST_ICU,
-                                    CareStatus.IN_ICU,
-                                    CareStatus.DISCHARGE_PLANNED
-                                ).forEach { st ->
-                                    DropdownMenuItem(
-                                        text = { Text(st.label) },
-                                        onClick = {
-                                            showStatusMenu = false
-                                            val now = System.currentTimeMillis()
-                                            val updated = p.copy(
-                                                careStatus = st,
-                                                isPostIcu = p.isPostIcu || st == CareStatus.POST_ICU,
-                                                isSurgicalCase = p.isSurgicalCase || st in listOf(CareStatus.PRE_OP, CareStatus.IN_OR, CareStatus.POST_OP),
-                                                sentToOrAt = if (st == CareStatus.IN_OR) now else p.sentToOrAt,
-                                                returnedFromOrAt = if (st == CareStatus.POST_OP) now else p.returnedFromOrAt
-                                            )
-                                            viewModel.updatePatient(updated)
-                                            viewModel.logEvent(
-                                                com.andalushospital.warddoctor.data.entity.ClinicalEventEntity(
-                                                    patientId = p.id,
-                                                    eventType = if (st == CareStatus.POST_OP) com.andalushospital.warddoctor.data.model.EventType.POST_OP_RETURN
-                                                    else com.andalushospital.warddoctor.data.model.EventType.HANDOVER_NOTE,
-                                                    title = "Status changed → ${st.label} @ ${ClinicalTimeUtils.formatTime24(now)}",
-                                                    details = "Room ${p.roomNumber} moved from ${p.careStatus.label} to ${st.label}.",
-                                                    createdAt = now
-                                                )
-                                            )
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                        if (p.isPostIcu) ClinicalPill("POST-ICU", ClinicalPalette.postIcuBg, ClinicalPalette.postIcuFg)
-                        if (p.isNpo) ClinicalPill("NPO", ClinicalPalette.watchBg, ClinicalPalette.watchFg)
-                        if (p.allergies.isNotBlank()) {
-                            ClinicalPill("ALLERGY: ${p.allergies}", ClinicalPalette.allergyBg, ClinicalPalette.allergyFg, icon = Icons.Default.Warning)
-                        }
-                    }
-
-                    // Auto Sign-Under Resident Reminder Bar
-                    val signName = signUnderResident?.name ?: p.residentName
-                    if (signName.isNotBlank()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Sign under Resident: $signName",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            val phone = signUnderResident?.phone?.ifBlank { p.residentPhone } ?: p.residentPhone
-                            if (phone.isNotBlank()) {
-                                TextButton(
-                                    onClick = {
-                                        runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")))
-                                        }
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                                ) {
-                                    Icon(Icons.Default.Phone, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Call Res", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 5 Clean Material 3 Tabs
-            val tabs = listOf(
-                "Timeline",
-                "Vitals (${currentChart.vitals.size})",
-                "Sheets (${currentChart.activeDrugSheet.size + currentChart.onceSheetMeds.size})",
-                "Orders (${currentChart.pendingOrders.size})",
-                "Chart / OR"
+            ExpressiveTonalIconButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Back",
+                onClick = onBack,
+                circular = true
             )
-            ScrollableTabRow(
-                selectedTabIndex = selectedTab,
-                edgePadding = 12.dp
-            ) {
-                tabs.forEachIndexed { idx, label ->
-                    Tab(
-                        selected = selectedTab == idx,
-                        onClick = { selectedTab = idx },
-                        text = { Text(label, maxLines = 1) }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Room ${p.roomNumber} • ${p.fullName}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${currentChart.displaySpecialty} • ${p.age}${p.gender.shortLabel} • ${p.attendingDoctorName.ifBlank { "No Attending" }}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            ExpressiveTonalIconButton(
+                icon = Icons.Rounded.AutoAwesome,
+                contentDescription = "AI Voice / Scan for Room",
+                onClick = { onOpenAiForRoom(p.roomNumber) },
+                circular = true,
+                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+            )
+            ExpressiveTonalIconButton(
+                icon = Icons.Rounded.Badge,
+                contentDescription = "On-Call Team",
+                onClick = onOpenResidentsSheet,
+                circular = true
+            )
+            Box {
+                ExpressiveTonalIconButton(
+                    icon = Icons.Rounded.MoreVert,
+                    contentDescription = "More",
+                    onClick = { showMoreMenu = true },
+                    circular = true
+                )
+                DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Send WhatsApp SBAR Update") },
+                        onClick = {
+                            showMoreMenu = false
+                            sharePatientWhatsAppSbar()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Transfer to Another Room") },
+                        onClick = {
+                            showMoreMenu = false
+                            showTransferDialog = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Discharge & Clear Room", color = MaterialTheme.colorScheme.error) },
+                        onClick = {
+                            showMoreMenu = false
+                            showDischargeConfirm = true
+                        }
                     )
                 }
             }
+        }
 
-            // Tab Contents
+        // 2. CLINICAL CONTEXT STRIP
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (p.primaryDiagnosis.isNotBlank()) {
+                Text(
+                    text = p.primaryDiagnosis,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val (acBg, acFg) = ClinicalPalette.acuityColors(p.acuity)
+                ClinicalPill(
+                    text = p.acuity.label,
+                    containerColor = acBg,
+                    contentColor = acFg,
+                    modifier = Modifier.clickable {
+                        val next = when (p.acuity) {
+                            AcuityLevel.STABLE -> AcuityLevel.WATCH
+                            AcuityLevel.WATCH -> AcuityLevel.CRITICAL
+                            AcuityLevel.CRITICAL -> AcuityLevel.STABLE
+                        }
+                        viewModel.updatePatient(p.copy(acuity = next))
+                    }
+                )
+                val (stBg, stFg) = ClinicalPalette.statusColors(p.careStatus)
+                var showStatusMenu by remember { mutableStateOf(false) }
+                Box {
+                    ClinicalPill(
+                        text = "${p.careStatus.label} ▾",
+                        containerColor = stBg,
+                        contentColor = stFg,
+                        modifier = Modifier.clickable { showStatusMenu = true }
+                    )
+                    DropdownMenu(expanded = showStatusMenu, onDismissRequest = { showStatusMenu = false }) {
+                        listOf(
+                            CareStatus.ADMITTED,
+                            CareStatus.FROM_ER,
+                            CareStatus.PRE_OP,
+                            CareStatus.IN_OR,
+                            CareStatus.POST_OP,
+                            CareStatus.POST_ICU,
+                            CareStatus.IN_ICU,
+                            CareStatus.DISCHARGE_PLANNED
+                        ).forEach { st ->
+                            DropdownMenuItem(
+                                text = { Text(st.label) },
+                                onClick = {
+                                    showStatusMenu = false
+                                    val now = System.currentTimeMillis()
+                                    val updated = p.copy(
+                                        careStatus = st,
+                                        isPostIcu = p.isPostIcu || st == CareStatus.POST_ICU,
+                                        isSurgicalCase = p.isSurgicalCase || st in listOf(CareStatus.PRE_OP, CareStatus.IN_OR, CareStatus.POST_OP),
+                                        sentToOrAt = if (st == CareStatus.IN_OR) now else p.sentToOrAt,
+                                        returnedFromOrAt = if (st == CareStatus.POST_OP) now else p.returnedFromOrAt
+                                    )
+                                    viewModel.updatePatient(updated)
+                                    viewModel.logEvent(
+                                        com.andalushospital.warddoctor.data.entity.ClinicalEventEntity(
+                                            patientId = p.id,
+                                            eventType = if (st == CareStatus.POST_OP) com.andalushospital.warddoctor.data.model.EventType.POST_OP_RETURN
+                                            else com.andalushospital.warddoctor.data.model.EventType.HANDOVER_NOTE,
+                                            title = "Status changed → ${st.label} @ ${ClinicalTimeUtils.formatTime24(now)}",
+                                            details = "Room ${p.roomNumber} moved from ${p.careStatus.label} to ${st.label}.",
+                                            createdAt = now
+                                        )
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+                if (p.isPostIcu) ClinicalPill("POST-ICU", ClinicalPalette.postIcuBg, ClinicalPalette.postIcuFg)
+                if (p.isNpo) ClinicalPill("NPO", ClinicalPalette.watchBg, ClinicalPalette.watchFg)
+                if (com.andalushospital.warddoctor.domain.ObstetricCalculator.isRhNegative(p.bloodGroupRh)) {
+                    ClinicalPill("Rh- (${p.bloodGroupRh}) • Anti-D", ClinicalPalette.allergyBg, ClinicalPalette.allergyFg, icon = Icons.Rounded.Warning)
+                } else if (p.bloodGroupRh.isNotBlank()) {
+                    ClinicalPill("Blood: ${p.bloodGroupRh}", ClinicalPalette.bloodBg, ClinicalPalette.bloodFg)
+                }
+                com.andalushospital.warddoctor.domain.ObstetricCalculator.compactSummaryPill(p.lmpDateIso)?.let { obPill ->
+                    ClinicalPill(obPill, ClinicalPalette.postIcuBg, ClinicalPalette.postIcuFg)
+                }
+                if (p.allergies.isNotBlank()) {
+                    ClinicalPill("Allergy: ${p.allergies}", ClinicalPalette.allergyBg, ClinicalPalette.allergyFg, icon = Icons.Rounded.Warning)
+                }
+            }
+
+            // Auto Sign-Under Resident + 1-Tap WhatsApp Case Update Bar
+            val signName = signUnderResident?.name ?: p.residentName
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (signName.isNotBlank()) "Sign under: $signName" else "Attending: ${p.attendingDoctorName.ifBlank { "Unassigned" }}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        onClick = { sharePatientWhatsAppSbar() },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("WhatsApp Dr", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    val phone = signUnderResident?.phone?.ifBlank { p.residentPhone } ?: p.residentPhone
+                    if (phone.isNotBlank()) {
+                        Surface(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")))
+                                }
+                            },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Rounded.Phone, contentDescription = null, modifier = Modifier.size(13.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Call Res", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. PIXELPLAYER EXPRESSIVE PILL TABS
+        val tabs = listOf(
+            "Timeline",
+            "Vitals (${currentChart.vitals.size})",
+            "Sheets (${currentChart.activeDrugSheet.size + currentChart.onceSheetMeds.size})",
+            "Orders (${currentChart.pendingOrders.size})",
+            "Chart / OR"
+        )
+        val tabScrollState = rememberScrollState()
+        androidx.compose.runtime.LaunchedEffect(selectedTab) {
+            if (selectedTab >= 3) tabScrollState.animateScrollTo(tabScrollState.maxValue)
+            else if (selectedTab == 0) tabScrollState.animateScrollTo(0)
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(tabScrollState)
+                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            tabs.forEachIndexed { idx, label ->
+                ExpressivePillTab(
+                    label = label,
+                    selected = selectedTab == idx,
+                    onClick = { selectedTab = idx }
+                )
+            }
+        }
+
+        // 4. PIXELPLAYER ROUNDED WORKSPACE SHEET
+        ExpressiveWorkspaceSheet(modifier = Modifier.weight(1f)) {
             when (selectedTab) {
                 0 -> TimelineAndEventsTab(
                     chart = currentChart,
@@ -637,30 +742,17 @@ private fun TimelineAndEventsTab(
         }
 
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Text(
                     if (tableMode) "Master Clinical Time Table (${timelineRows.size})" else "Events & Doctor Calls (${chart.events.size})",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(
-                        selected = tableMode,
-                        onClick = { tableMode = true },
-                        leadingIcon = { Icon(Icons.Default.TableRows, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                        label = { Text("Time Table") }
-                    )
-                    FilterChip(
-                        selected = !tableMode,
-                        onClick = { tableMode = false },
-                        leadingIcon = { Icon(Icons.Default.ViewAgenda, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                        label = { Text("Events") }
-                    )
-                }
+                ExpressiveConnectedToggleRow(
+                    labels = listOf("Time Table (${timelineRows.size})", "Events Only (${chart.events.size})"),
+                    selectedIndex = if (tableMode) 0 else 1,
+                    onSelect = { tableMode = it == 0 }
+                )
             }
         }
 
@@ -669,16 +761,16 @@ private fun TimelineAndEventsTab(
             item {
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                         Text(
-                            "TIME / DURATION",
+                            "TIME",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.width(104.dp)
+                            modifier = Modifier.width(96.dp)
                         )
                         Text(
                             "CLINICAL MILESTONE & DETAILS",
@@ -708,27 +800,37 @@ private fun TimelineAndEventsTab(
                     TimelineCategory.MEDICATION -> ClinicalPalette.watchFg
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
+                val shortCatLabel = when (row.category) {
+                    TimelineCategory.ADMISSION -> "Admit"
+                    TimelineCategory.OR_PATHWAY -> "OR"
+                    TimelineCategory.DOCTOR -> "Dr Round"
+                    TimelineCategory.VITALS -> "Vitals"
+                    TimelineCategory.MEDICATION -> "Drug/Once"
+                    TimelineCategory.BLOOD -> "Blood"
+                    TimelineCategory.ORDER -> "Order"
+                    TimelineCategory.EVENT -> "Event"
+                }
                 Surface(
-                    color = if (row.isAlert) ClinicalPalette.criticalBg.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceContainerLowest,
-                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                    shape = RoundedCornerShape(10.dp),
+                    color = if (row.isAlert) ClinicalPalette.criticalSurface else MaterialTheme.colorScheme.surfaceContainer,
+                    border = if (row.isAlert) BorderStroke(1.dp, ClinicalPalette.criticalAccent.copy(alpha = 0.45f)) else null,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.Top
                     ) {
-                        Column(modifier = Modifier.width(104.dp).padding(end = 6.dp)) {
+                        Column(modifier = Modifier.width(96.dp).padding(end = 8.dp)) {
                             Text(
                                 text = row.timeLabel,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
                             )
-                            Spacer(Modifier.height(3.dp))
-                            ClinicalPill(row.category.label, catBg, catFg)
+                            Spacer(Modifier.height(4.dp))
+                            ClinicalPill(shortCatLabel, catBg, catFg)
                         }
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(row.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                             if (row.subtitle.isNotBlank()) {
                                 Text(
@@ -745,11 +847,10 @@ private fun TimelineAndEventsTab(
             val sortedEvents = chart.events.sortedByDescending { it.createdAt }
             items(sortedEvents, key = { it.id }) { ev ->
                 Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    shape = CardExpressiveShape,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -761,21 +862,21 @@ private fun TimelineAndEventsTab(
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
                             )
-                            IconButton(onClick = { onDeleteEvent(ev) }, modifier = Modifier.size(24.dp)) {
+                            IconButton(onClick = { onDeleteEvent(ev) }, modifier = Modifier.size(28.dp)) {
                                 Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(16.dp))
                             }
                         }
                         Text(ev.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                         if (ev.details.isNotBlank()) {
-                            Text(ev.details, style = MaterialTheme.typography.bodySmall)
+                            Text(ev.details, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (ev.contactedPerson.isNotBlank()) {
                             Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(modifier = Modifier.padding(8.dp)) {
+                                Column(modifier = Modifier.padding(10.dp)) {
                                     Text(
                                         "${ev.contactedPerson} (${ev.contactMode.ifBlank { "Contact" }})",
                                         style = MaterialTheme.typography.labelMedium,
@@ -810,7 +911,11 @@ private fun VitalsTab(
         modifier = Modifier.fillMaxSize()
     ) {
         item {
-            Button(onClick = onAddVitals, modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = onAddVitals,
+                shape = CircleShape,
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Icon(Icons.Default.MonitorHeart, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Record Vitals (BP • Pulse • SpO2 • GCS)")
@@ -819,11 +924,10 @@ private fun VitalsTab(
         item { VitalsTrendChart(vitals = sorted) }
         items(sorted, key = { it.id }) { v ->
             Card(
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                shape = CardExpressiveShape,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -837,7 +941,7 @@ private fun VitalsTab(
                             )
                             News2Badge(v.news2Score, v.gcs)
                         }
-                        IconButton(onClick = { onDelete(v) }, modifier = Modifier.size(24.dp)) {
+                        IconButton(onClick = { onDelete(v) }, modifier = Modifier.size(28.dp)) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(16.dp))
                         }
                     }
@@ -897,22 +1001,24 @@ private fun MedicationSheetsTab(
         modifier = Modifier.fillMaxSize()
     ) {
         item {
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                SegmentedButton(
-                    selected = activeSheet == MedicationSheetType.DRUG_SHEET,
-                    onClick = { activeSheet = MedicationSheetType.DRUG_SHEET },
-                    shape = SegmentedButtonDefaults.itemShape(0, 2)
-                ) { Text("Drug Sheet (${chart.activeDrugSheet.size})") }
-                SegmentedButton(
-                    selected = activeSheet == MedicationSheetType.ONCE_SHEET,
-                    onClick = { activeSheet = MedicationSheetType.ONCE_SHEET },
-                    shape = SegmentedButtonDefaults.itemShape(1, 2)
-                ) { Text("Once Sheet (${chart.onceSheetMeds.size})") }
-            }
+            ExpressiveConnectedToggleRow(
+                labels = listOf(
+                    "Drug Sheet (${chart.activeDrugSheet.size})",
+                    "Once Sheet (${chart.onceSheetMeds.size})"
+                ),
+                selectedIndex = if (activeSheet == MedicationSheetType.DRUG_SHEET) 0 else 1,
+                onSelect = { idx ->
+                    activeSheet = if (idx == 0) MedicationSheetType.DRUG_SHEET else MedicationSheetType.ONCE_SHEET
+                }
+            )
         }
 
         item {
-            Button(onClick = { onAddDrug(activeSheet) }, modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = { onAddDrug(activeSheet) },
+                shape = CircleShape,
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Icon(Icons.Default.Medication, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Add to ${activeSheet.label}")
@@ -921,15 +1027,13 @@ private fun MedicationSheetsTab(
 
         items(list, key = { it.id }) { med ->
             Card(
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
-                border = BorderStroke(
-                    1.dp,
-                    if (!med.isWrittenOnPaperSheet && med.isActive) ClinicalPalette.watchFg.copy(alpha = 0.6f)
-                    else MaterialTheme.colorScheme.outlineVariant
-                )
+                shape = CardExpressiveShape,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = if (!med.isWrittenOnPaperSheet && med.isActive) {
+                    BorderStroke(1.dp, ClinicalPalette.watchFg.copy(alpha = 0.55f))
+                } else null
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -948,13 +1052,13 @@ private fun MedicationSheetsTab(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        IconButton(onClick = { onDelete(med) }, modifier = Modifier.size(26.dp)) {
+                        IconButton(onClick = { onDelete(med) }, modifier = Modifier.size(28.dp)) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(17.dp))
                         }
                     }
 
                     if (med.indication.isNotBlank()) {
-                        Text("Note: ${med.indication}", style = MaterialTheme.typography.bodySmall)
+                        Text("Note: ${med.indication}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
 
                     Row(
@@ -965,6 +1069,7 @@ private fun MedicationSheetsTab(
                         FilterChip(
                             selected = med.isWrittenOnPaperSheet,
                             onClick = { onTogglePaper(med) },
+                            shape = CircleShape,
                             leadingIcon = {
                                 Icon(
                                     if (med.isWrittenOnPaperSheet) Icons.Default.CheckCircle else Icons.Default.Description,
@@ -984,6 +1089,7 @@ private fun MedicationSheetsTab(
                             FilterChip(
                                 selected = med.isAdministered,
                                 onClick = { onToggleAdministered(med) },
+                                shape = CircleShape,
                                 label = {
                                     Text(
                                         if (med.isAdministered) {
@@ -997,6 +1103,7 @@ private fun MedicationSheetsTab(
                             FilterChip(
                                 selected = !med.isActive,
                                 onClick = { onToggleActive(med) },
+                                shape = CircleShape,
                                 label = { Text(if (med.isActive) "Stop" else "Stopped", style = MaterialTheme.typography.labelSmall) }
                             )
                         }
@@ -1060,7 +1167,7 @@ private fun OrdersAndConsultsTab(
             Card(
                 onClick = { onEditOrder(ord) },
                 shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                 border = BorderStroke(
                     1.dp,
                     when {
@@ -1191,6 +1298,7 @@ private fun OrdersAndConsultsTab(
 
 // ==================== TAB 5: ADMISSION SHEET, PAPER CHECKLIST & SURGICAL / OR PATHWAY ====================
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HistoryAndOrTab(
     chart: PatientFullChart,
@@ -1200,6 +1308,40 @@ private fun HistoryAndOrTab(
     onSavedToast: () -> Unit
 ) {
     val p = chart.patient
+    var fullName by remember(p.id, p.fullName) { mutableStateOf(p.fullName) }
+    var ageText by remember(p.id, p.age) { mutableStateOf(if (p.age > 0) p.age.toString() else "") }
+    var gender by remember(p.id, p.gender) { mutableStateOf(p.gender) }
+    var attendingName by remember(p.id, p.attendingDoctorName) { mutableStateOf(p.attendingDoctorName) }
+    var attendingPhone by remember(p.id, p.attendingDoctorPhone) { mutableStateOf(p.attendingDoctorPhone) }
+    var residentName by remember(p.id, p.residentName) { mutableStateOf(p.residentName) }
+    var residentPhone by remember(p.id, p.residentPhone) { mutableStateOf(p.residentPhone) }
+
+    var obDraft by remember(p.id) {
+        mutableStateOf(
+            ObGynDraftState(
+                bloodGroupRh = p.bloodGroupRh,
+                lmpInput = p.lmpDateIso,
+                gravida = p.obGravida,
+                nvdCount = p.obNvdCount,
+                csCount = p.obCsCount,
+                abortionCount = p.obAbortionCount,
+                liquorLeak = p.obLiquorLeak,
+                vaginalBleeding = p.obVaginalBleeding,
+                abdominalPain = p.obAbdominalPain,
+                fetalMovement = p.obFetalMovement,
+                obNotes = p.obNotes
+            )
+        )
+    }
+    val hasExistingObData = p.specialty == Specialty.OB_GYN ||
+        p.customSpecialtyLabel.contains("ob", ignoreCase = true) ||
+        p.customSpecialtyLabel.contains("gyn", ignoreCase = true) ||
+        p.customSpecialtyLabel.contains("نسا", ignoreCase = true) ||
+        p.lmpDateIso.isNotBlank() ||
+        p.obGravida > 0 || p.obNvdCount > 0 || p.obCsCount > 0 || p.obAbortionCount > 0 ||
+        p.obLiquorLeak || p.obVaginalBleeding || p.obAbdominalPain || p.obFetalMovement.isNotBlank()
+    var showObCard by remember(p.id, hasExistingObData) { mutableStateOf(hasExistingObData) }
+
     var diagnosis by remember(p.id, p.primaryDiagnosis) { mutableStateOf(p.primaryDiagnosis) }
     var chiefComplaint by remember(p.id, p.chiefComplaint) { mutableStateOf(p.chiefComplaint) }
     var hpi by remember(p.id, p.hpi) { mutableStateOf(p.hpi) }
@@ -1218,6 +1360,54 @@ private fun HistoryAndOrTab(
     var sentOrText by remember(p.id, p.sentToOrAt) { mutableStateOf(p.sentToOrAt?.let { ClinicalTimeUtils.formatTime24(it) } ?: "") }
     var retOrText by remember(p.id, p.returnedFromOrAt) { mutableStateOf(p.returnedFromOrAt?.let { ClinicalTimeUtils.formatTime24(it) } ?: "") }
 
+    fun saveAllChanges() {
+        val now = System.currentTimeMillis()
+        val admTs = ClinicalTimeUtils.parseClinicalTime(admittedTimeText, now)
+        val sentTs = ClinicalTimeUtils.parseClinicalTime(sentOrText, now)
+        val retTs = if (sentTs != null) ClinicalTimeUtils.parseEndTimeAfter(retOrText, sentTs, now)
+        else ClinicalTimeUtils.parseClinicalTime(retOrText, now)
+        onUpdatePatient(
+            p.copy(
+                fullName = fullName.trim().ifBlank { p.fullName },
+                age = ageText.toIntOrNull() ?: p.age,
+                gender = gender,
+                attendingDoctorName = attendingName.trim(),
+                attendingDoctorPhone = attendingPhone.trim(),
+                residentName = residentName.trim(),
+                residentPhone = residentPhone.trim(),
+                bloodGroupRh = obDraft.bloodGroupRh.trim(),
+                lmpDateIso = ObstetricCalculator.normalizeToIso(obDraft.lmpInput),
+                obstetricSummary = obDraft.formattedFormula,
+                obGravida = obDraft.gravida,
+                obNvdCount = obDraft.nvdCount,
+                obCsCount = obDraft.csCount,
+                obAbortionCount = obDraft.abortionCount,
+                obLiquorLeak = obDraft.liquorLeak,
+                obVaginalBleeding = obDraft.vaginalBleeding,
+                obAbdominalPain = obDraft.abdominalPain,
+                obFetalMovement = obDraft.fetalMovement,
+                obNotes = obDraft.obNotes.trim(),
+                primaryDiagnosis = diagnosis.trim(),
+                chiefComplaint = chiefComplaint.trim(),
+                hpi = hpi.trim(),
+                pastMedicalHistory = pmh.trim(),
+                homeMedications = homeMeds.trim(),
+                physicalExam = exam.trim(),
+                initialPlan = plan.trim(),
+                allergies = allergies.trim(),
+                ivAccess = ivAccess.trim(),
+                foleyCatheter = foley.trim(),
+                drainsNotes = drains.trim(),
+                procedureName = procedure.trim(),
+                postOpSummary = postOpNote.trim(),
+                admittedAt = admTs ?: p.admittedAt,
+                sentToOrAt = sentTs ?: p.sentToOrAt,
+                returnedFromOrAt = retTs ?: p.returnedFromOrAt
+            )
+        )
+        onSavedToast()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1225,12 +1415,38 @@ private fun HistoryAndOrTab(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Dedicated OB / GYN Card (auto-visible for OB/GYN & cases with OB data; 1-tap toggle for other female cases)
+        if (!showObCard && gender == Gender.FEMALE) {
+            FilledTonalButton(
+                onClick = { showObCard = true },
+                shape = CircleShape,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("+ Open OB / GYN Sheet (Rh, LMP → GA/EDD, Gravida & History)")
+            }
+        }
+        AnimatedVisibility(visible = showObCard) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ObGynClerkingCard(
+                    state = obDraft,
+                    onStateChange = { obDraft = it }
+                )
+                FilledTonalButton(
+                    onClick = { saveAllChanges() },
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Save OB / GYN & Chart Updates")
+                }
+            }
+        }
+
         // Hospital Paper File Completion Checklist
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-            shape = RoundedCornerShape(16.dp)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            shape = CardExpressiveShape
         ) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Hospital Paper Chart Checklist", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 CheckRow("Admission History Sheet Written", p.admissionSheetWritten) { onUpdatePatient(p.copy(admissionSheetWritten = it)) }
                 CheckRow("Consent Signed", p.consentSigned) { onUpdatePatient(p.copy(consentSigned = it)) }
@@ -1240,36 +1456,125 @@ private fun HistoryAndOrTab(
             }
         }
 
-        // Clinical Alert Flags
+        // Clinical Alert Flags & Blood Group
         Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-            shape = RoundedCornerShape(16.dp)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            shape = CardExpressiveShape
         ) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Clinical Flags & Status", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = p.isPostIcu, onClick = { onUpdatePatient(p.copy(isPostIcu = !p.isPostIcu)) }, label = { Text("Post-ICU") })
-                    FilterChip(selected = p.isNpo, onClick = { onUpdatePatient(p.copy(isNpo = !p.isNpo)) }, label = { Text("NPO") })
-                    FilterChip(selected = p.isOnAnticoagulant, onClick = { onUpdatePatient(p.copy(isOnAnticoagulant = !p.isOnAnticoagulant)) }, label = { Text("Anticoag") })
-                    FilterChip(selected = p.isFallRisk, onClick = { onUpdatePatient(p.copy(isFallRisk = !p.isFallRisk)) }, label = { Text("Fall Risk") })
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(selected = p.isPostIcu, onClick = { onUpdatePatient(p.copy(isPostIcu = !p.isPostIcu)) }, shape = CircleShape, label = { Text("Post-ICU") })
+                    FilterChip(selected = p.isNpo, onClick = { onUpdatePatient(p.copy(isNpo = !p.isNpo)) }, shape = CircleShape, label = { Text("NPO") })
+                    FilterChip(selected = p.isOnAnticoagulant, onClick = { onUpdatePatient(p.copy(isOnAnticoagulant = !p.isOnAnticoagulant)) }, shape = CircleShape, label = { Text("Anticoag") })
+                    FilterChip(selected = p.isFallRisk, onClick = { onUpdatePatient(p.copy(isFallRisk = !p.isFallRisk)) }, shape = CircleShape, label = { Text("Fall Risk") })
+                }
+                if (!showObCard) {
+                    OutlinedTextField(
+                        value = obDraft.bloodGroupRh,
+                        onValueChange = { obDraft = obDraft.copy(bloodGroupRh = it) },
+                        label = { Text("Blood Group & Rh (e.g. O-, A+)") },
+                        shape = RoundedCornerShape(16.dp),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
                 OutlinedTextField(
                     value = allergies,
                     onValueChange = { allergies = it },
                     label = { Text("Drug Allergies (Red Banner)") },
+                    shape = RoundedCornerShape(16.dp),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
         }
 
+        // Editable Patient Identity & Medical Team
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            shape = CardExpressiveShape
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Patient Identity & Medical Team", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                OutlinedTextField(
+                    value = fullName,
+                    onValueChange = { fullName = it },
+                    label = { Text("Patient Full Name") },
+                    shape = RoundedCornerShape(16.dp),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = ageText,
+                        onValueChange = { ageText = it.filter { c -> c.isDigit() }.take(3) },
+                        label = { Text("Age") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        shape = RoundedCornerShape(16.dp),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Gender.entries.forEach { g ->
+                        FilterChip(
+                            selected = gender == g,
+                            onClick = { gender = g },
+                            shape = CircleShape,
+                            label = { Text(g.label) }
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = attendingName,
+                        onValueChange = { attendingName = it },
+                        label = { Text("Attending Dr.") },
+                        shape = RoundedCornerShape(16.dp),
+                        singleLine = true,
+                        modifier = Modifier.weight(1.2f)
+                    )
+                    OutlinedTextField(
+                        value = attendingPhone,
+                        onValueChange = { attendingPhone = it },
+                        label = { Text("Dr. Phone") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        shape = RoundedCornerShape(16.dp),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = residentName,
+                        onValueChange = { residentName = it },
+                        label = { Text("Resident / Sign-Under") },
+                        shape = RoundedCornerShape(16.dp),
+                        singleLine = true,
+                        modifier = Modifier.weight(1.2f)
+                    )
+                    OutlinedTextField(
+                        value = residentPhone,
+                        onValueChange = { residentPhone = it },
+                        label = { Text("Res. Phone") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        shape = RoundedCornerShape(16.dp),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
         // Surgical / OR Pathway Card (with Exact Sent to OR -> Returned from OR Timestamps!)
         Card(
-            colors = CardDefaults.cardColors(containerColor = ClinicalPalette.inOrBg.copy(alpha = 0.35f)),
-            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = ClinicalPalette.inOrBg.copy(alpha = 0.45f)),
+            shape = CardExpressiveShape,
             border = BorderStroke(1.dp, ClinicalPalette.inOrFg.copy(alpha = 0.3f))
         ) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1283,6 +1588,7 @@ private fun HistoryAndOrTab(
                         value = procedure,
                         onValueChange = { procedure = it },
                         label = { Text("Operation / Procedure Name") },
+                        shape = RoundedCornerShape(16.dp),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1296,6 +1602,7 @@ private fun HistoryAndOrTab(
                                 onUpdatePatient(p.copy(careStatus = CareStatus.IN_OR, sentToOrAt = now))
                                 onLogOrEvent("Sent to OR @ $sentOrText", "Procedure: ${procedure.ifBlank { "Surgery" }}")
                             },
+                            shape = CircleShape,
                             modifier = Modifier.weight(1f)
                         ) { Text("Send to OR Now") }
                         Button(
@@ -1305,6 +1612,7 @@ private fun HistoryAndOrTab(
                                 onUpdatePatient(p.copy(careStatus = CareStatus.POST_OP, returnedFromOrAt = now))
                                 onLogOrEvent("Returned from OR @ $retOrText", "Post-Op: transcribe Drug Sheet & Once Sheet orders.")
                             },
+                            shape = CircleShape,
                             modifier = Modifier.weight(1f)
                         ) { Text("Returned from OR") }
                     }
@@ -1342,10 +1650,11 @@ private fun HistoryAndOrTab(
                         value = postOpNote,
                         onValueChange = { postOpNote = it },
                         label = { Text("Surgeon's Post-Op Orders Summary") },
+                        shape = RoundedCornerShape(16.dp),
                         minLines = 2,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedButton(onClick = onQuickPostOpMeds, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = onQuickPostOpMeds, shape = CircleShape, modifier = Modifier.fillMaxWidth()) {
                         Text("Open Drug / Once Sheet to Transcribe Post-Op Meds →")
                     }
                 }
@@ -1359,48 +1668,22 @@ private fun HistoryAndOrTab(
             timeText = admittedTimeText,
             onTimeChange = { admittedTimeText = it }
         )
-        OutlinedTextField(value = diagnosis, onValueChange = { diagnosis = it }, label = { Text("Primary Diagnosis") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = chiefComplaint, onValueChange = { chiefComplaint = it }, label = { Text("Chief Complaint (C/O)") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = hpi, onValueChange = { hpi = it }, label = { Text("History of Present Illness (HPI)") }, minLines = 3, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = pmh, onValueChange = { pmh = it }, label = { Text("Past Medical & Surgical History") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = homeMeds, onValueChange = { homeMeds = it }, label = { Text("Home Medications") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = exam, onValueChange = { exam = it }, label = { Text("Clinical Examination (O/E)") }, minLines = 2, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = plan, onValueChange = { plan = it }, label = { Text("Initial Management Plan") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = diagnosis, onValueChange = { diagnosis = it }, label = { Text("Primary Diagnosis") }, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = chiefComplaint, onValueChange = { chiefComplaint = it }, label = { Text("Chief Complaint (C/O)") }, shape = RoundedCornerShape(16.dp), minLines = 2, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = hpi, onValueChange = { hpi = it }, label = { Text("History of Present Illness (HPI)") }, shape = RoundedCornerShape(16.dp), minLines = 3, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = pmh, onValueChange = { pmh = it }, label = { Text("Past Medical & Surgical History") }, shape = RoundedCornerShape(16.dp), minLines = 2, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = homeMeds, onValueChange = { homeMeds = it }, label = { Text("Home Medications") }, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = exam, onValueChange = { exam = it }, label = { Text("Clinical Examination (O/E)") }, shape = RoundedCornerShape(16.dp), minLines = 2, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = plan, onValueChange = { plan = it }, label = { Text("Initial Management Plan") }, shape = RoundedCornerShape(16.dp), minLines = 2, modifier = Modifier.fillMaxWidth())
 
         SectionHeader("Lines, Catheters & Drains")
-        OutlinedTextField(value = ivAccess, onValueChange = { ivAccess = it }, label = { Text("IV Access (e.g. 20G Rt Forearm)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = foley, onValueChange = { foley = it }, label = { Text("Foley Catheter & Urine Output") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = drains, onValueChange = { drains = it }, label = { Text("Surgical Drains / NG Tube / Wounds") }, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = ivAccess, onValueChange = { ivAccess = it }, label = { Text("IV Access (e.g. 20G Rt Forearm)") }, shape = RoundedCornerShape(16.dp), singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = foley, onValueChange = { foley = it }, label = { Text("Foley Catheter & Urine Output") }, shape = RoundedCornerShape(16.dp), singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = drains, onValueChange = { drains = it }, label = { Text("Surgical Drains / NG Tube / Wounds") }, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
 
         Button(
-            onClick = {
-                val now = System.currentTimeMillis()
-                val admTs = ClinicalTimeUtils.parseClinicalTime(admittedTimeText, now)
-                val sentTs = ClinicalTimeUtils.parseClinicalTime(sentOrText, now)
-                val retTs = if (sentTs != null) ClinicalTimeUtils.parseEndTimeAfter(retOrText, sentTs, now)
-                else ClinicalTimeUtils.parseClinicalTime(retOrText, now)
-                onUpdatePatient(
-                    p.copy(
-                        primaryDiagnosis = diagnosis.trim(),
-                        chiefComplaint = chiefComplaint.trim(),
-                        hpi = hpi.trim(),
-                        pastMedicalHistory = pmh.trim(),
-                        homeMedications = homeMeds.trim(),
-                        physicalExam = exam.trim(),
-                        initialPlan = plan.trim(),
-                        allergies = allergies.trim(),
-                        ivAccess = ivAccess.trim(),
-                        foleyCatheter = foley.trim(),
-                        drainsNotes = drains.trim(),
-                        procedureName = procedure.trim(),
-                        postOpSummary = postOpNote.trim(),
-                        admittedAt = admTs ?: p.admittedAt,
-                        sentToOrAt = sentTs ?: p.sentToOrAt,
-                        returnedFromOrAt = retTs ?: p.returnedFromOrAt
-                    )
-                )
-                onSavedToast()
-            },
+            onClick = { saveAllChanges() },
+            shape = CircleShape,
             modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)
         ) {
             Text("Save Chart Changes")

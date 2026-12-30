@@ -1,6 +1,7 @@
 package com.andalushospital.warddoctor.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -8,36 +9,31 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Badge
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Science
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Badge
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -50,21 +46,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import com.andalushospital.warddoctor.data.entity.ClinicalOrderEntity
+import com.andalushospital.warddoctor.data.entity.PatientEntity
 import com.andalushospital.warddoctor.data.model.CareStatus
 import com.andalushospital.warddoctor.data.model.OrderCategory
 import com.andalushospital.warddoctor.domain.ClinicalTimeUtils
 import com.andalushospital.warddoctor.ui.WardViewModel
 import com.andalushospital.warddoctor.ui.components.ClinicalPill
 import com.andalushospital.warddoctor.ui.components.EmptyWardState
+import com.andalushospital.warddoctor.ui.components.ExpressiveConnectedToggleRow
+import com.andalushospital.warddoctor.ui.components.ExpressiveTonalIconButton
+import com.andalushospital.warddoctor.ui.components.ExpressiveWorkspaceSheet
+import com.andalushospital.warddoctor.ui.theme.CardExpressiveShape
 import com.andalushospital.warddoctor.ui.theme.ClinicalPalette
 
 /**
- * Anti-Forget Ward Radar ("عشان ما تنساش أي حاجة في الشيفت"):
- * 1) Follow-Ups & Timed Reminders (recheck BP, OR return, RBS, callbacks — with Snooze +30m/+1h!)
- * 2) Paperwork Radar (EVERY drug not written on paper Drug/Once Sheet, unsubmitted request forms, missing Admission Sheets!)
- * 3) Pending Investigations & Consults (Labs, Radiology, Blood Cross-Match, Consult No-Answers!)
+ * Anti-Forget Ward Radar (PixelPlayer Material 3 Expressive layout — zero overlapping FABs!):
+ * 1) Follow-Ups & Timed Reminders
+ * 2) Paperwork Radar (uncharted Drug/Once/Lab/Admission Sheets)
+ * 3) Pending Investigations & Consults
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TasksAndRadarScreen(
     viewModel: WardViewModel,
@@ -103,112 +104,131 @@ fun TasksAndRadarScreen(
     val pendingOrdersAll = remember(charts) {
         charts.flatMap { c -> c.pendingOrders.map { c.patient to it } }
             .sortedWith(
-                compareByDescending<Pair<com.andalushospital.warddoctor.data.entity.PatientEntity, com.andalushospital.warddoctor.data.entity.ClinicalOrderEntity>> {
+                compareByDescending<Pair<PatientEntity, ClinicalOrderEntity>> {
                     it.second.consultCallOutcome == "No Answer" || it.second.isCriticalResult
                 }.thenBy { it.first.roomNumber }
             )
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("Ward To-Do & Radar", fontWeight = FontWeight.Bold)
-                        Text(
-                            "${activeFloor.title} • Never miss a follow-up, paper sheet, or consult",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                actions = {
-                    if (section == 0 && completedTasks.isNotEmpty()) {
-                        TextButton(onClick = { viewModel.clearCompletedTasks() }) { Text("Clear Done") }
-                    }
-                    FilledTonalIconButton(onClick = onOpenResidentsSheet) {
-                        Icon(Icons.Default.Badge, contentDescription = "On-Call Team")
-                    }
-                }
-            )
-        },
-        floatingActionButton = {
-            if (section == 0) {
-                FloatingActionButton(
-                    onClick = { showNewTaskDialog = true },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = "New Reminder")
-                }
-            }
-        }
-    ) { innerPadding ->
-        Column(
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .statusBarsPadding()
+    ) {
+        // 1. EXPRESSIVE HEADER
+        Row(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            SingleChoiceSegmentedButtonRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                SegmentedButton(
-                    selected = section == 0,
-                    onClick = { section = 0 },
-                    shape = SegmentedButtonDefaults.itemShape(0, 3)
-                ) { Text("Tasks (${openTasks.size})", maxLines = 1) }
-                SegmentedButton(
-                    selected = section == 1,
-                    onClick = { section = 1 },
-                    shape = SegmentedButtonDefaults.itemShape(1, 3)
-                ) { Text("Paper ($totalPaperCount)", maxLines = 1) }
-                SegmentedButton(
-                    selected = section == 2,
-                    onClick = { section = 2 },
-                    shape = SegmentedButtonDefaults.itemShape(2, 3)
-                ) { Text("Orders (${pendingOrdersAll.size})", maxLines = 1) }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Ward Radar",
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "${activeFloor.title} • Follow-ups, paperwork & pending orders",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            ExpressiveTonalIconButton(
+                icon = Icons.Rounded.Badge,
+                contentDescription = "On-Call Team",
+                onClick = onOpenResidentsSheet,
+                circular = true
+            )
+        }
+
+        // 2. PIXELPLAYER CONNECTED TOGGLE TABS
+        ExpressiveConnectedToggleRow(
+            labels = listOf(
+                "Tasks (${openTasks.size})",
+                "Paper ($totalPaperCount)",
+                "Orders (${pendingOrdersAll.size})"
+            ),
+            selectedIndex = section,
+            onSelect = { section = it },
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
+        )
+
+        // 3. ROUNDED WORKSPACE SHEET
+        ExpressiveWorkspaceSheet(modifier = Modifier.weight(1f)) {
+            if (section == 0) {
+                // Clean inline sheet toolbar (No floating FAB covering tasks!)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        onClick = { showNewTaskDialog = true },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.height(42.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("New Reminder", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    if (completedTasks.isNotEmpty()) {
+                        TextButton(onClick = { viewModel.clearCompletedTasks() }) {
+                            Text("Clear Done (${completedTasks.size})")
+                        }
+                    }
+                }
             }
 
             when (section) {
                 0 -> {
                     if (tasks.isEmpty()) {
                         EmptyWardState(
-                            icon = Icons.Default.CheckCircle,
+                            icon = Icons.Rounded.CheckCircle,
                             title = "All Clear on ${activeFloor.title}",
-                            subtitle = "Tap + to add a timed BP/RBS follow-up, OR return check, or doctor callback reminder."
+                            subtitle = "Tap New Reminder to schedule a BP/RBS recheck, OR return, or doctor callback."
                         )
                     } else {
                         val now = System.currentTimeMillis()
                         LazyColumn(
-                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 100.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(openTasks + completedTasks, key = { it.id }) { task ->
                                 val isOverdue = !task.isCompleted && task.dueAt != null && task.dueAt < now
                                 Card(
                                     onClick = { task.patientId?.let(onOpenPatient) },
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        when {
-                                            isOverdue -> ClinicalPalette.criticalFg
-                                            task.isUrgent && !task.isCompleted -> ClinicalPalette.watchFg.copy(alpha = 0.6f)
-                                            else -> MaterialTheme.colorScheme.outlineVariant
-                                        }
-                                    )
+                                    shape = CardExpressiveShape,
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (isOverdue) ClinicalPalette.criticalSurface
+                                        else MaterialTheme.colorScheme.surfaceContainer
+                                    ),
+                                    border = when {
+                                        isOverdue -> BorderStroke(1.2.dp, ClinicalPalette.criticalAccent.copy(alpha = 0.55f))
+                                        task.isUrgent && !task.isCompleted -> BorderStroke(1.dp, ClinicalPalette.watchFg.copy(alpha = 0.45f))
+                                        else -> null
+                                    }
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(10.dp),
+                                        modifier = Modifier.padding(12.dp),
                                         verticalAlignment = Alignment.Top
                                     ) {
                                         Checkbox(
                                             checked = task.isCompleted,
                                             onCheckedChange = { viewModel.toggleTask(task) }
                                         )
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                             Row(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 verticalAlignment = Alignment.CenterVertically
@@ -222,7 +242,7 @@ fun TasksAndRadarScreen(
                                                 }
                                                 ClinicalPill(
                                                     task.category.label,
-                                                    MaterialTheme.colorScheme.surfaceVariant,
+                                                    MaterialTheme.colorScheme.surfaceContainerHigh,
                                                     MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                                 if (isOverdue) {
@@ -241,9 +261,9 @@ fun TasksAndRadarScreen(
                                             if (task.dueAt != null && !task.isCompleted) {
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                 ) {
-                                                    Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(14.dp), tint = if (isOverdue) ClinicalPalette.criticalFg else MaterialTheme.colorScheme.primary)
+                                                    Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(14.dp), tint = if (isOverdue) ClinicalPalette.criticalFg else MaterialTheme.colorScheme.primary)
                                                     Text(
                                                         "Due ${ClinicalTimeUtils.formatTime24(task.dueAt)}",
                                                         style = MaterialTheme.typography.labelMedium,
@@ -260,8 +280,8 @@ fun TasksAndRadarScreen(
                                                 }
                                             }
                                         }
-                                        IconButton(onClick = { viewModel.deleteTask(task) }, modifier = Modifier.size(28.dp)) {
-                                            Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(17.dp))
+                                        IconButton(onClick = { viewModel.deleteTask(task) }, modifier = Modifier.size(30.dp)) {
+                                            Icon(Icons.Rounded.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp))
                                         }
                                     }
                                 }
@@ -273,24 +293,24 @@ fun TasksAndRadarScreen(
                 1 -> {
                     if (totalPaperCount == 0) {
                         EmptyWardState(
-                            icon = Icons.Default.Description,
+                            icon = Icons.Rounded.Description,
                             title = "100% Paperwork Caught Up!",
                             subtitle = "Every Admission Sheet, Drug Sheet, Once Sheet, and Lab/Radiology form on ${activeFloor.title} is written on paper."
                         )
                     } else {
                         LazyColumn(
-                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 100.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(unchartedPaperMeds, key = { "med_${it.second.id}" }) { (patient, med) ->
                                 Card(
                                     onClick = { onOpenPatient(patient.id) },
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
-                                    border = BorderStroke(1.dp, ClinicalPalette.watchFg.copy(alpha = 0.5f))
+                                    shape = CardExpressiveShape,
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                                    border = BorderStroke(1.dp, ClinicalPalette.watchFg.copy(alpha = 0.35f))
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(12.dp),
+                                        modifier = Modifier.padding(14.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Checkbox(checked = false, onCheckedChange = { viewModel.toggleMedicationPaper(med) })
@@ -310,12 +330,12 @@ fun TasksAndRadarScreen(
                             items(unchartedPaperOrders, key = { "ord_${it.second.id}" }) { (patient, ord) ->
                                 Card(
                                     onClick = { onOpenPatient(patient.id) },
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
-                                    border = BorderStroke(1.dp, ClinicalPalette.watchFg.copy(alpha = 0.5f))
+                                    shape = CardExpressiveShape,
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                                    border = BorderStroke(1.dp, ClinicalPalette.watchFg.copy(alpha = 0.35f))
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(12.dp),
+                                        modifier = Modifier.padding(14.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Checkbox(checked = false, onCheckedChange = { viewModel.toggleOrderPaper(ord) })
@@ -336,18 +356,18 @@ fun TasksAndRadarScreen(
                                 val p = chart.patient
                                 Card(
                                     onClick = { onOpenPatient(p.id) },
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
-                                    border = BorderStroke(1.dp, ClinicalPalette.watchFg.copy(alpha = 0.5f))
+                                    shape = CardExpressiveShape,
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                                    border = BorderStroke(1.dp, ClinicalPalette.watchFg.copy(alpha = 0.35f))
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(12.dp),
+                                        modifier = Modifier.padding(14.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Default.Description, contentDescription = null, tint = ClinicalPalette.watchFg)
-                                        Spacer(Modifier.width(10.dp))
+                                        Icon(Icons.Rounded.Description, contentDescription = null, tint = ClinicalPalette.watchFg)
+                                        Spacer(Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text("Room ${p.roomNumber} — ${p.fullName}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                            Text("Room ${p.roomNumber} • ${p.fullName}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                             Text(
                                                 if (!p.admissionSheetWritten) "Admission History Sheet not marked written"
                                                 else "Post-Op Drug Sheet not marked transcribed",
@@ -365,27 +385,27 @@ fun TasksAndRadarScreen(
                 2 -> {
                     if (pendingOrdersAll.isEmpty()) {
                         EmptyWardState(
-                            icon = Icons.Default.Science,
+                            icon = Icons.Rounded.Science,
                             title = "No Pending Orders or Consults",
                             subtitle = "All Labs, Radiology, Blood requests, and Specialty Consults on ${activeFloor.title} are reviewed."
                         )
                     } else {
                         LazyColumn(
-                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 100.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(pendingOrdersAll, key = { it.second.id }) { (patient, ord) ->
+                                val isUrgentOrder = ord.consultCallOutcome == "No Answer" || ord.isCriticalResult
                                 Card(
                                     onClick = { onOpenPatient(patient.id) },
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (ord.consultCallOutcome == "No Answer" || ord.isCriticalResult) ClinicalPalette.criticalFg
-                                        else MaterialTheme.colorScheme.outlineVariant
-                                    )
+                                    shape = CardExpressiveShape,
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (isUrgentOrder) ClinicalPalette.criticalSurface
+                                        else MaterialTheme.colorScheme.surfaceContainer
+                                    ),
+                                    border = if (isUrgentOrder) BorderStroke(1.2.dp, ClinicalPalette.criticalAccent.copy(alpha = 0.55f)) else null
                                 ) {
-                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             ClinicalPill("Room ${patient.roomNumber}", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
                                             ClinicalPill(

@@ -1,6 +1,7 @@
 package com.andalushospital.warddoctor.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -10,14 +11,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
@@ -39,11 +43,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -57,21 +59,20 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.andalushospital.warddoctor.data.entity.FloorConfigEntity
+import com.andalushospital.warddoctor.data.model.ColorPalettePref
 import com.andalushospital.warddoctor.data.model.CustomOptionType
 import com.andalushospital.warddoctor.data.model.ThemeModePref
 import com.andalushospital.warddoctor.data.prefs.WardSessionPrefs
 import com.andalushospital.warddoctor.ui.WardViewModel
 import com.andalushospital.warddoctor.ui.components.AddCustomOptionDialog
+import com.andalushospital.warddoctor.ui.components.ExpressiveConnectedToggleRow
+import com.andalushospital.warddoctor.ui.components.ExpressiveTonalIconButton
+import com.andalushospital.warddoctor.ui.components.ExpressiveWorkspaceSheet
+import com.andalushospital.warddoctor.ui.theme.CardExpressiveShape
 import com.andalushospital.warddoctor.ui.theme.ClinicalPalette
 
 /**
- * Complete Hospital & Clinical Customization + Free Gemini AI Setup + Theme + Demo Data Controls:
- * - Customize Hospital Name (default: Al-Andalus Hospital)
- * - Add / Edit / Remove Floors & Room Counts (default: Floors 5, 6, 7 [16 rooms] & 10 [11 rooms]) + 1-tap Reset
- * - Add / Remove Custom Specialties, Shift Types, Drug/Once Presets, Lab/Rad/Blood Presets, Event Presets, and Alert Tags
- * - Configure Free Google AI Studio Gemini API Key & Model (2.5 Flash / 2.5 Pro) + Test Connection
- * - Light / Night-Shift Dark Mode toggle
- * - 1-Tap Clear Demo Data / Restore Demo Data
+ * Complete Hospital & Clinical Customization + Free Gemini AI Setup + Theme + Demo Data Controls.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -96,30 +97,54 @@ fun SettingsAndCustomizationScreen(
     var showAddOptionDialog by remember { mutableStateOf(false) }
     var showClearDemoConfirm by remember { mutableStateOf(false) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                title = { Text("Settings & Customization", fontWeight = FontWeight.Bold) }
-            )
-        }
-    ) { innerPadding ->
-        Column(
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        // PixelPlayer Expressive Header
+        Row(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            ExpressiveTonalIconButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Back",
+                onClick = onBack,
+                circular = true
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Settings",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "AI Key • Theme • Hospital Floors • Alerts",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        ExpressiveWorkspaceSheet(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
             // ==================== 1. FREE GEMINI AI SETUP ====================
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)),
-                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                shape = CardExpressiveShape,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -136,8 +161,8 @@ fun SettingsAndCustomizationScreen(
                     OutlinedTextField(
                         value = apiKey,
                         onValueChange = { apiKey = it },
-                        label = { Text("Gemini API Key") },
-                        placeholder = { Text("AIzaSy...") },
+                        label = { Text("Gemini API / Auth Key") },
+                        placeholder = { Text("AQ.... or AIzaSy...") },
                         visualTransformation = if (showApiKeyPlain) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
                             TextButton(onClick = { showApiKeyPlain = !showApiKeyPlain }) {
@@ -148,19 +173,51 @@ fun SettingsAndCustomizationScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    Text("AI Model", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = selectedModel == WardSessionPrefs.DEFAULT_GEMINI_MODEL,
-                            onClick = { selectedModel = WardSessionPrefs.DEFAULT_GEMINI_MODEL },
-                            label = { Text("Gemini 2.5 Flash (Fast & Free)") }
-                        )
-                        FilterChip(
-                            selected = selectedModel == WardSessionPrefs.PRO_GEMINI_MODEL,
-                            onClick = { selectedModel = WardSessionPrefs.PRO_GEMINI_MODEL },
-                            label = { Text("Gemini 2.5 Pro (Hardest Handwriting)") }
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("AI Model", style = MaterialTheme.typography.labelLarge)
+                        TextButton(
+                            enabled = apiKey.isNotBlank() && !aiState.isLoading,
+                            onClick = { viewModel.fetchAvailableGeminiModels(apiKey) }
+                        ) { Text("Fetch My Models") }
                     }
+
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val presetModels = listOf(
+                            WardSessionPrefs.DEFAULT_GEMINI_MODEL to "Gemini 3.8 Flash (Fast & Free)",
+                            WardSessionPrefs.HELIUM_GEMINI_MODEL to "Gemini Helium (Latest Free)",
+                            WardSessionPrefs.LITE_GEMINI_MODEL to "Gemini 3.5 Flash-Lite (Ultra Fast)",
+                            WardSessionPrefs.PRO_GEMINI_MODEL to "Gemini 4 Hydrogen (Precision OCR)"
+                        )
+                        presetModels.forEach { (id, label) ->
+                            FilterChip(
+                                selected = selectedModel == id,
+                                onClick = { selectedModel = id },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                        aiState.availableModels
+                            .filter { m -> presetModels.none { it.first == m } }
+                            .take(6)
+                            .forEach { id ->
+                                FilterChip(
+                                    selected = selectedModel == id,
+                                    onClick = { selectedModel = id },
+                                    label = { Text(id, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                    }
+
+                    OutlinedTextField(
+                        value = selectedModel,
+                        onValueChange = { selectedModel = it.trim() },
+                        label = { Text("Active Model ID (auto-detected on Test)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
@@ -175,10 +232,10 @@ fun SettingsAndCustomizationScreen(
                             },
                             modifier = Modifier.weight(1f)
                         ) {
-                            if (aiState.isLoading && aiState.loadingLabel.contains("Testing", true)) {
+                            if (aiState.isLoading && (aiState.loadingLabel.contains("Testing", true) || aiState.loadingLabel.contains("Fetching", true))) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                             } else {
-                                Text("Test Connection")
+                                Text("Test & Auto-Match")
                             }
                         }
                     }
@@ -197,7 +254,7 @@ fun SettingsAndCustomizationScreen(
 
             // ==================== 2. HOSPITAL & FLOORS TOPOLOGY ====================
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -291,7 +348,7 @@ fun SettingsAndCustomizationScreen(
 
             // ==================== 3. CUSTOMIZABLE CLINICAL OPTIONS ====================
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -364,35 +421,48 @@ fun SettingsAndCustomizationScreen(
                 onResetDefaults = { viewModel.saveVitalThresholds(com.andalushospital.warddoctor.domain.VitalAlertThresholds()) }
             )
 
-            // ==================== 4. APPEARANCE (NIGHT-SHIFT DARK MODE) ====================
+            // ==================== 4. APPEARANCE & COLOR PALETTE (PIXELPLAYER STYLE) ====================
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                shape = CardExpressiveShape,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Display Theme", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ThemeModePref.entries.forEach { mode ->
-                            FilterChip(
-                                selected = prefs.themeMode == mode,
-                                onClick = { viewModel.setThemeMode(mode) },
-                                label = { Text(mode.label) }
-                            )
-                        }
-                    }
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Appearance & Color Style", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Color Palette (Material You matches your phone wallpaper just like PixelPlayer!)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val palettes = ColorPalettePref.entries
+                    ExpressiveConnectedToggleRow(
+                        labels = palettes.map { it.label },
+                        selectedIndex = palettes.indexOf(prefs.colorPalette).coerceAtLeast(0),
+                        onSelect = { idx -> viewModel.setColorPalette(palettes[idx]) }
+                    )
+                    Text(
+                        "Display Mode",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val modes = ThemeModePref.entries
+                    ExpressiveConnectedToggleRow(
+                        labels = listOf("System", "Light", "Dark"),
+                        selectedIndex = modes.indexOf(prefs.themeMode).coerceAtLeast(0),
+                        onSelect = { idx -> viewModel.setThemeMode(modes[idx]) }
+                    )
                 }
             }
 
             // ==================== 5. DEMO DATA CONTROLS ====================
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                shape = CardExpressiveShape,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 28.dp)
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Al-Andalus Demo Dataset", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
                         "Demo patients & rosters are preloaded so you can try every workflow. Clear them with 1 tap when you start your real hospital shift.",
@@ -402,14 +472,17 @@ fun SettingsAndCustomizationScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = { showClearDemoConfirm = true },
+                            shape = CircleShape,
                             modifier = Modifier.weight(1f)
                         ) { Text("Clear Demo Data") }
                         FilledTonalButton(
                             onClick = { viewModel.restoreDemoData() },
+                            shape = CircleShape,
                             modifier = Modifier.weight(1f)
                         ) { Text("Restore Demo") }
                     }
                 }
+            }
             }
         }
     }

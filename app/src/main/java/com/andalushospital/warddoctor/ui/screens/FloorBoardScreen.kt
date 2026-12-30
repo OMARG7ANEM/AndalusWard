@@ -2,6 +2,11 @@ package com.andalushospital.warddoctor.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -26,45 +32,41 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.NoteAdd
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Badge
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.LocalHospital
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MonitorHeart
-import androidx.compose.material.icons.filled.Phone
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.ViewAgenda
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.automirrored.rounded.NoteAdd
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Badge
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.LocalHospital
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MonitorHeart
+import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -81,22 +83,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.andalushospital.warddoctor.data.entity.FloorConfigEntity
-import com.andalushospital.warddoctor.data.entity.PatientEntity
 import com.andalushospital.warddoctor.data.model.AcuityLevel
 import com.andalushospital.warddoctor.data.model.CareStatus
 import com.andalushospital.warddoctor.data.model.CustomOptionType
-import com.andalushospital.warddoctor.data.model.Gender
 import com.andalushospital.warddoctor.data.model.HospitalTopology
 import com.andalushospital.warddoctor.data.model.PatientFullChart
 import com.andalushospital.warddoctor.data.model.ShiftType
 import com.andalushospital.warddoctor.data.model.Specialty
 import com.andalushospital.warddoctor.domain.ClinicalTimeUtils
+import com.andalushospital.warddoctor.domain.VitalAlertEvaluator
+import com.andalushospital.warddoctor.domain.VitalThresholdReport
 import com.andalushospital.warddoctor.ui.WardViewModel
 import com.andalushospital.warddoctor.ui.components.ClinicalPill
 import com.andalushospital.warddoctor.ui.components.EmptyWardState
+import com.andalushospital.warddoctor.ui.components.ExpressivePillTab
+import com.andalushospital.warddoctor.ui.components.ExpressiveTonalIconButton
+import com.andalushospital.warddoctor.ui.components.ExpressiveWorkspaceSheet
 import com.andalushospital.warddoctor.ui.components.News2Badge
 import com.andalushospital.warddoctor.ui.components.QuickActionChip
 import com.andalushospital.warddoctor.ui.components.VitalMetricCell
+import com.andalushospital.warddoctor.ui.theme.CardExpressiveShape
 import com.andalushospital.warddoctor.ui.theme.ClinicalPalette
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -118,18 +124,19 @@ fun FloorBoardScreen(
     val doctors by viewModel.doctors.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
+    var showSearchBar by remember { mutableStateOf(false) }
     var isGridView by remember { mutableStateOf(false) }
-    var selectedJourneyTab by remember { mutableStateOf("ALL") } // ALL, WARD_ER, PRE_OP, IN_OR, POST_OP, ICU, DISCHARGE
-    var selectedCategory by remember { mutableStateOf<String?>(null) } // Specialty name or "POST_ICU" or custom label
+    var selectedJourneyTab by remember { mutableStateOf("ALL") } // ALL, ALERTS, IN_OR, POST_OP, PRE_OP, ICU, WARD_ER, DISCHARGE
+    var selectedCategory by remember { mutableStateOf<String?>(null) }
     var selectedDoctor by remember { mutableStateOf<String?>(null) }
-    var onlyVitalsAlerts by remember { mutableStateOf(false) }
 
     val thresholds = prefs.vitalThresholds
     val alertChartsCount = remember(charts, thresholds) {
-        charts.count { com.andalushospital.warddoctor.domain.VitalAlertEvaluator.evaluate(it.latestVital, thresholds).hasAlert }
+        charts.count { VitalAlertEvaluator.evaluate(it.latestVital, thresholds).hasAlert }
     }
 
     var showShiftSheet by remember { mutableStateOf(false) }
+    var showFilterSheet by remember { mutableStateOf(false) }
     var admitPreselectedRoom by remember { mutableStateOf<Int?>(null) }
     var showAdmitDialog by remember { mutableStateOf(false) }
     var quickVitalChart by remember { mutableStateOf<PatientFullChart?>(null) }
@@ -158,7 +165,9 @@ fun FloorBoardScreen(
         }
     }
 
-    val filteredCharts = remember(charts, searchQuery, selectedJourneyTab, selectedCategory, selectedDoctor, onlyVitalsAlerts, thresholds) {
+    val activeExtraFilterCount = (if (selectedCategory != null) 1 else 0) + (if (selectedDoctor != null) 1 else 0)
+
+    val filteredCharts = remember(charts, searchQuery, selectedJourneyTab, selectedCategory, selectedDoctor, thresholds) {
         charts.filter { chart ->
             val p = chart.patient
             val matchesQuery = searchQuery.isBlank() ||
@@ -169,6 +178,7 @@ fun FloorBoardScreen(
                 chart.displaySpecialty.contains(searchQuery, ignoreCase = true)
 
             val matchesJourney = when (selectedJourneyTab) {
+                "ALERTS" -> VitalAlertEvaluator.evaluate(chart.latestVital, thresholds).hasAlert
                 "WARD_ER" -> p.careStatus == CareStatus.ADMITTED || p.careStatus == CareStatus.FROM_ER
                 "PRE_OP" -> p.careStatus == CareStatus.PRE_OP
                 "IN_OR" -> p.careStatus == CareStatus.IN_OR
@@ -187,363 +197,347 @@ fun FloorBoardScreen(
             val matchesDoc = selectedDoctor == null ||
                 p.attendingDoctorName.equals(selectedDoctor, ignoreCase = true)
 
-            val matchesAlert = !onlyVitalsAlerts ||
-                com.andalushospital.warddoctor.domain.VitalAlertEvaluator.evaluate(chart.latestVital, thresholds).hasAlert
-
-            matchesQuery && matchesJourney && matchesCat && matchesDoc && matchesAlert
+            matchesQuery && matchesJourney && matchesCat && matchesDoc
         }.sortedWith(
             compareByDescending<PatientFullChart> {
-                com.andalushospital.warddoctor.domain.VitalAlertEvaluator.evaluate(it.latestVital, thresholds).hasAlert
+                VitalAlertEvaluator.evaluate(it.latestVital, thresholds).hasAlert
             }.thenBy { it.patient.roomNumber }
         )
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
-                ),
-                title = {
-                    Column(modifier = Modifier.clickable { showShiftSheet = true }) {
-                        Text(
-                            text = prefs.hospitalName,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "${activeFloor.title} • ${prefs.activeShiftDisplayLabel}",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Icon(
-                                Icons.Default.KeyboardArrowDown,
-                                contentDescription = "Switch Floor or Shift",
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                },
-                actions = {
-                    // Quick On-Call Residents (Sign-Under Reference) button!
-                    FilledTonalIconButton(onClick = onOpenResidentsSheet) {
-                        Icon(Icons.Default.Badge, contentDescription = "On-Call Residents")
-                    }
-                    Spacer(Modifier.width(2.dp))
-                    // AI Voice & Paper Scanner Hub button
-                    FilledTonalIconButton(onClick = { onOpenAiHub(null) }) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = "AI Voice & Paper Scanner")
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = "Settings")
-                    }
-                }
-            )
-        },
-        floatingActionButton = {
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                // Quick Voice Command Mini-FAB
-                Surface(
-                    onClick = { onOpenAiHub(null) },
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    shadowElevation = 4.dp
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.Mic, contentDescription = "Voice / Scan", modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("AI Voice / Scan", style = MaterialTheme.typography.labelLarge)
-                    }
-                }
-                FloatingActionButton(
-                    onClick = {
-                        admitPreselectedRoom = null
-                        showAdmitDialog = true
-                    },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = "Admit Patient")
-                }
-            }
-        }
-    ) { innerPadding ->
-        Column(
+    // ==================== PIXELPLAYER-STYLE EXPRESSIVE CANVAS + ROUNDED SHEET ====================
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .statusBarsPadding()
+    ) {
+        // 1. BOLD EXPRESSIVE HEADER (Aligned, spacious, zero clutter)
+        Row(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Compact KPI Strip (with 1-Tap Red Vitals Alert Filter!)
-            Row(
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .weight(1f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { showShiftSheet = true }
+                    .padding(vertical = 2.dp)
             ) {
-                KpiChip(
-                    label = "Rooms",
-                    value = "${charts.size}/${activeFloor.roomCount}",
-                    bg = MaterialTheme.colorScheme.primaryContainer,
-                    fg = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-                if (alertChartsCount > 0) {
-                    Surface(
-                        onClick = { onlyVitalsAlerts = !onlyVitalsAlerts },
-                        color = if (onlyVitalsAlerts) ClinicalPalette.allergyBg else ClinicalPalette.criticalBg,
-                        contentColor = if (onlyVitalsAlerts) ClinicalPalette.allergyFg else ClinicalPalette.criticalFg,
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Text("Vitals Alert", style = MaterialTheme.typography.labelSmall)
-                            Text("$alertChartsCount", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.ExtraBold)
-                        }
-                    }
-                }
-                val crit = activeFloorStats?.criticalCount ?: 0
-                val watch = activeFloorStats?.watchCount ?: 0
-                if (crit > 0 || watch > 0) {
-                    KpiChip(
-                        label = "Crit / Watch",
-                        value = "$crit / $watch",
-                        bg = if (crit > 0) ClinicalPalette.criticalBg else ClinicalPalette.watchBg,
-                        fg = if (crit > 0) ClinicalPalette.criticalFg else ClinicalPalette.watchFg
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = activeFloor.title,
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Switch Floor or Shift",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(26.dp)
                     )
                 }
-                val orCount = activeFloorStats?.orAndPostOpCount ?: 0
-                if (orCount > 0) {
-                    KpiChip(
-                        label = "OR / Post-Op",
-                        value = "$orCount",
-                        bg = ClinicalPalette.inOrBg,
-                        fg = ClinicalPalette.inOrFg
-                    )
-                }
-                val paperCount = activeFloorStats?.unchartedPaperCount ?: 0
-                if (paperCount > 0) {
-                    KpiChip(
-                        label = "Paper Pending",
-                        value = "$paperCount",
-                        bg = ClinicalPalette.watchBg,
-                        fg = ClinicalPalette.watchFg
-                    )
-                }
-                val pendingOrders = activeFloorStats?.pendingOrdersCount ?: 0
-                KpiChip(
-                    label = "Pending Orders",
-                    value = "$pendingOrders",
-                    bg = MaterialTheme.colorScheme.secondaryContainer,
-                    fg = MaterialTheme.colorScheme.onSecondaryContainer
+                val paperPending = activeFloorStats?.unchartedPaperCount ?: 0
+                Text(
+                    text = buildString {
+                        append(prefs.hospitalName)
+                        append(" • ")
+                        append("${charts.size}/${activeFloor.roomCount} rooms")
+                        if (paperPending > 0) append(" • $paperPending paper")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            // Search + Cards/Room-Map Toggle
+            Spacer(Modifier.width(8.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                ExpressiveTonalIconButton(
+                    icon = Icons.Rounded.Badge,
+                    contentDescription = "On-Call Residents & Consultants",
+                    onClick = onOpenResidentsSheet,
+                    circular = true
+                )
+                ExpressiveTonalIconButton(
+                    icon = Icons.Rounded.Settings,
+                    contentDescription = "Settings & Customization",
+                    onClick = onOpenSettings,
+                    circular = true
+                )
+            }
+        }
+
+        // 2. SINGLE CRISP PIXELPLAYER PILL TAB ROW (Exact 40.dp uniform height, 100% aligned!)
+        val inOrCnt = charts.count { it.patient.careStatus == CareStatus.IN_OR }
+        val postOpCnt = charts.count { it.patient.careStatus == CareStatus.POST_OP }
+        val preOpCnt = charts.count { it.patient.careStatus == CareStatus.PRE_OP }
+        val icuCnt = charts.count {
+            it.patient.isPostIcu || it.patient.careStatus == CareStatus.POST_ICU ||
+                it.patient.careStatus == CareStatus.IN_ICU || it.patient.specialty == Specialty.POST_ICU
+        }
+        val disCnt = charts.count { it.patient.careStatus == CareStatus.DISCHARGE_PLANNED }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ExpressivePillTab(
+                label = "All (${charts.size})",
+                selected = selectedJourneyTab == "ALL",
+                onClick = { selectedJourneyTab = "ALL" }
+            )
+            if (alertChartsCount > 0) {
+                ExpressivePillTab(
+                    label = "Alerts ($alertChartsCount)",
+                    selected = selectedJourneyTab == "ALERTS",
+                    onClick = {
+                        selectedJourneyTab = if (selectedJourneyTab == "ALERTS") "ALL" else "ALERTS"
+                    },
+                    icon = Icons.Rounded.Warning,
+                    selectedContainerColor = ClinicalPalette.allergyBg,
+                    selectedContentColor = ClinicalPalette.allergyFg,
+                    unselectedContainerColor = ClinicalPalette.criticalBg,
+                    unselectedContentColor = ClinicalPalette.criticalFg
+                )
+            }
+            if (inOrCnt > 0 || selectedJourneyTab == "IN_OR") {
+                ExpressivePillTab(
+                    label = "In OR ($inOrCnt)",
+                    selected = selectedJourneyTab == "IN_OR",
+                    onClick = { selectedJourneyTab = "IN_OR" },
+                    selectedContainerColor = ClinicalPalette.inOrBg,
+                    selectedContentColor = ClinicalPalette.inOrFg
+                )
+            }
+            if (postOpCnt > 0 || selectedJourneyTab == "POST_OP") {
+                ExpressivePillTab(
+                    label = "Post-Op ($postOpCnt)",
+                    selected = selectedJourneyTab == "POST_OP",
+                    onClick = { selectedJourneyTab = "POST_OP" },
+                    selectedContainerColor = ClinicalPalette.postOpBg,
+                    selectedContentColor = ClinicalPalette.postOpFg
+                )
+            }
+            if (preOpCnt > 0 || selectedJourneyTab == "PRE_OP") {
+                ExpressivePillTab(
+                    label = "Pre-Op ($preOpCnt)",
+                    selected = selectedJourneyTab == "PRE_OP",
+                    onClick = { selectedJourneyTab = "PRE_OP" },
+                    selectedContainerColor = ClinicalPalette.watchBg,
+                    selectedContentColor = ClinicalPalette.watchFg
+                )
+            }
+            if (icuCnt > 0 || selectedJourneyTab == "ICU") {
+                ExpressivePillTab(
+                    label = "Post-ICU ($icuCnt)",
+                    selected = selectedJourneyTab == "ICU",
+                    onClick = { selectedJourneyTab = "ICU" },
+                    selectedContainerColor = ClinicalPalette.postIcuBg,
+                    selectedContentColor = ClinicalPalette.postIcuFg
+                )
+            }
+            ExpressivePillTab(
+                label = "Ward / ER",
+                selected = selectedJourneyTab == "WARD_ER",
+                onClick = { selectedJourneyTab = "WARD_ER" }
+            )
+            if (disCnt > 0 || selectedJourneyTab == "DISCHARGE") {
+                ExpressivePillTab(
+                    label = "Discharge ($disCnt)",
+                    selected = selectedJourneyTab == "DISCHARGE",
+                    onClick = { selectedJourneyTab = "DISCHARGE" },
+                    selectedContainerColor = ClinicalPalette.dischargeBg,
+                    selectedContentColor = ClinicalPalette.dischargeFg
+                )
+            }
+        }
+
+        // 3. PIXELPLAYER ROUNDED WORKSPACE SHEET (Clean Toolbar + Patients / Room Map — ZERO overlapping FABs!)
+        ExpressiveWorkspaceSheet(modifier = Modifier.weight(1f)) {
+            // Sheet Action Header (Left: Primary Pill Action | Right: Aligned Rounded-Square Tonal Tools)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                // Iconic Expressive Pill Action (Voice / Scan — 1 tap, never covers patient data!)
+                Surface(
+                    onClick = { onOpenAiHub(null) },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.height(44.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    ) {
+                        Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "AI Voice / Scan",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                // Perfectly Aligned Action Tools (Admit +, Search, Filter Specialty/Dr, Grid/List)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ExpressiveTonalIconButton(
+                        icon = Icons.Rounded.Add,
+                        contentDescription = "Admit Patient",
+                        onClick = {
+                            admitPreselectedRoom = null
+                            showAdmitDialog = true
+                        },
+                        circular = false,
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
+                    ExpressiveTonalIconButton(
+                        icon = if (showSearchBar && searchQuery.isBlank()) Icons.Rounded.Close else Icons.Rounded.Search,
+                        contentDescription = "Search Cases",
+                        onClick = {
+                            if (showSearchBar && searchQuery.isNotBlank()) {
+                                searchQuery = ""
+                            } else {
+                                showSearchBar = !showSearchBar
+                            }
+                        },
+                        circular = false,
+                        active = showSearchBar || searchQuery.isNotBlank()
+                    )
+                    ExpressiveTonalIconButton(
+                        icon = Icons.Rounded.Tune,
+                        contentDescription = "Filter by Specialty or Doctor",
+                        onClick = { showFilterSheet = true },
+                        circular = false,
+                        active = activeExtraFilterCount > 0,
+                        badgeCount = activeExtraFilterCount
+                    )
+                    ExpressiveTonalIconButton(
+                        icon = if (isGridView) Icons.Rounded.ViewAgenda else Icons.Rounded.GridView,
+                        contentDescription = "Switch List / Room Map",
+                        onClick = { isGridView = !isGridView },
+                        circular = false,
+                        active = isGridView
+                    )
+                }
+            }
+
+            // Collapsible Pill Search Bar (PixelPlayer Search style)
+            AnimatedVisibility(
+                visible = showSearchBar || searchQuery.isNotBlank(),
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
             ) {
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Room, patient, doctor, or dx...") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    placeholder = { Text("Room, patient name, doctor, or diagnosis...") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
                     trailingIcon = {
                         if (searchQuery.isNotBlank()) {
                             IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp))
                             }
                         }
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f)
+                    shape = CircleShape,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = Color.Transparent
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
                 )
-                FilledTonalIconButton(
-                    onClick = { isGridView = !isGridView },
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        if (isGridView) Icons.Default.ViewAgenda else Icons.Default.GridView,
-                        contentDescription = "Toggle Room Grid"
-                    )
-                }
             }
 
-            // Patient Location / Journey Tabs (All • Ward/ER • Pre-Op • In OR • Post-Op • Post-ICU/ICU • Discharge)
-            val inOrCnt = charts.count { it.patient.careStatus == CareStatus.IN_OR }
-            val postOpCnt = charts.count { it.patient.careStatus == CareStatus.POST_OP }
-            val preOpCnt = charts.count { it.patient.careStatus == CareStatus.PRE_OP }
-            val icuCnt = charts.count {
-                it.patient.isPostIcu || it.patient.careStatus == CareStatus.POST_ICU ||
-                    it.patient.careStatus == CareStatus.IN_ICU || it.patient.specialty == Specialty.POST_ICU
-            }
-            val disCnt = charts.count { it.patient.careStatus == CareStatus.DISCHARGE_PLANNED }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf(
-                    Triple("ALL", "All (${charts.size})", MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer),
-                    Triple("IN_OR", "In OR ($inOrCnt)", ClinicalPalette.inOrBg to ClinicalPalette.inOrFg),
-                    Triple("POST_OP", "Post-Op ($postOpCnt)", ClinicalPalette.postOpBg to ClinicalPalette.postOpFg),
-                    Triple("PRE_OP", "Pre-Op ($preOpCnt)", ClinicalPalette.watchBg to ClinicalPalette.watchFg),
-                    Triple("ICU", "Post-ICU / ICU ($icuCnt)", ClinicalPalette.postIcuBg to ClinicalPalette.postIcuFg),
-                    Triple("WARD_ER", "Ward / ER", MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer),
-                    Triple("DISCHARGE", "Discharge ($disCnt)", ClinicalPalette.dischargeBg to ClinicalPalette.dischargeFg)
-                ).forEach { (key, label, colorsPair) ->
-                    FilterChip(
-                        selected = selectedJourneyTab == key && !onlyVitalsAlerts,
-                        onClick = {
-                            selectedJourneyTab = key
-                            onlyVitalsAlerts = false
-                        },
-                        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = colorsPair.first,
-                            selectedLabelColor = colorsPair.second
-                        )
-                    )
-                }
-            }
-
-            // Specialty / Category Filter Row (including Post-ICU, IM, Surgery, Urology, OB/GYN...)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                FilterChip(
-                    selected = selectedCategory == null && !onlyVitalsAlerts,
-                    onClick = {
-                        selectedCategory = null
-                        onlyVitalsAlerts = false
-                    },
-                    label = { Text("All Specialties") }
-                )
-                if (alertChartsCount > 0) {
-                    FilterChip(
-                        selected = onlyVitalsAlerts,
-                        onClick = { onlyVitalsAlerts = !onlyVitalsAlerts },
-                        label = { Text("Red Alerts ($alertChartsCount)") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = ClinicalPalette.allergyBg,
-                            selectedLabelColor = ClinicalPalette.allergyFg
-                        )
-                    )
-                }
-                categoriesOnFloor.forEach { cat ->
-                    FilterChip(
-                        selected = selectedCategory == cat,
-                        onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
-                        label = { Text(cat) },
-                        colors = if (cat == "Post-ICU") {
-                            FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = ClinicalPalette.postIcuBg,
-                                selectedLabelColor = ClinicalPalette.postIcuFg
-                            )
-                        } else FilterChipDefaults.filterChipColors()
-                    )
-                }
-            }
-
-            // Consultant Rounds Filter Strip ("When Dr. X arrives on the floor — 1 tap!")
-            if (doctorsOnFloor.isNotEmpty()) {
+            // Active Filter Pills (Only visible when Specialty or Consultant Rounds is active!)
+            if (selectedDoctor != null || selectedCategory != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        "Doctor:",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    doctorsOnFloor.forEach { (docName, count) ->
-                        FilterChip(
-                            selected = selectedDoctor == docName,
-                            onClick = { selectedDoctor = if (selectedDoctor == docName) null else docName },
-                            label = { Text("$docName ($count)") }
-                        )
-                    }
-                }
-            }
-
-            // Active Consultant Round Banner
-            if (selectedDoctor != null) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Consultant Round Mode: $selectedDoctor",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Text(
-                                "${filteredCharts.size} patient(s) on ${activeFloor.title}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
+                    selectedDoctor?.let { doc ->
+                        Surface(
+                            onClick = { selectedDoctor = null },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Round: $doc", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.width(6.dp))
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear Doctor", modifier = Modifier.size(14.dp))
+                            }
                         }
-                        TextButton(onClick = { selectedDoctor = null }) {
-                            Text("Exit Filter")
+                    }
+                    selectedCategory?.let { cat ->
+                        Surface(
+                            onClick = { selectedCategory = null },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(cat, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.width(6.dp))
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear Specialty", modifier = Modifier.size(14.dp))
+                            }
                         }
                     }
                 }
             }
 
-            // Main Content: Room Map Grid OR Scannable Patient Cards
+            // MAIN CONTENT: Expressive Visual Room Map OR Clean Scannable Patient Cards
             if (isGridView) {
                 val roomChartMap = remember(charts) { charts.associateBy { it.patient.roomNumber } }
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 110.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    columns = GridCells.Fixed(2),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(activeFloor.roomNumbers, key = { it }) { roomNum ->
                         val chart = roomChartMap[roomNum]
                         val hasAlert = chart != null &&
-                            com.andalushospital.warddoctor.domain.VitalAlertEvaluator.evaluate(chart.latestVital, thresholds).hasAlert
+                            VitalAlertEvaluator.evaluate(chart.latestVital, thresholds).hasAlert
                         RoomGridTile(
                             roomNumber = roomNum,
                             chart = chart,
@@ -562,12 +556,12 @@ fun FloorBoardScreen(
             } else {
                 if (filteredCharts.isEmpty()) {
                     EmptyWardState(
-                        icon = Icons.Default.LocalHospital,
+                        icon = Icons.Rounded.LocalHospital,
                         title = if (charts.isEmpty()) "${activeFloor.title} is Empty" else "No Matching Cases",
                         subtitle = if (charts.isEmpty()) {
-                            "Tap + to admit a patient or use AI Paper Scanner to import the previous shift's handover sheet."
+                            "Tap + to admit a patient or use AI Voice / Scan to import the shift handover sheet."
                         } else {
-                            "Try clearing your search or specialty/doctor filters."
+                            "Try clearing your active filters or switching tabs."
                         },
                         actionLabel = if (charts.isEmpty()) "Admit First Case" else "Clear Filters",
                         onAction = {
@@ -576,20 +570,20 @@ fun FloorBoardScreen(
                                 showAdmitDialog = true
                             } else {
                                 searchQuery = ""
+                                selectedJourneyTab = "ALL"
                                 selectedCategory = null
                                 selectedDoctor = null
-                                onlyVitalsAlerts = false
                             }
                         }
                     )
                 } else {
                     LazyColumn(
-                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 120.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(filteredCharts, key = { it.patient.id }) { chart ->
-                            val alertReport = com.andalushospital.warddoctor.domain.VitalAlertEvaluator.evaluate(chart.latestVital, thresholds)
+                            val alertReport = VitalAlertEvaluator.evaluate(chart.latestVital, thresholds)
                             PatientFloorCard(
                                 chart = chart,
                                 alertReport = alertReport,
@@ -611,6 +605,23 @@ fun FloorBoardScreen(
                 }
             }
         }
+    }
+
+    // Filter Bottom Sheet (Doctor Rounds + Specialties — clean 1-tap selection!)
+    if (showFilterSheet) {
+        FloorFilterBottomSheet(
+            doctorsOnFloor = doctorsOnFloor,
+            categoriesOnFloor = categoriesOnFloor,
+            selectedDoctor = selectedDoctor,
+            selectedCategory = selectedCategory,
+            onSelectDoctor = { selectedDoctor = it },
+            onSelectCategory = { selectedCategory = it },
+            onClearAll = {
+                selectedDoctor = null
+                selectedCategory = null
+            },
+            onDismiss = { showFilterSheet = false }
+        )
     }
 
     // Shift & Floor Selector Bottom Sheet
@@ -696,16 +707,105 @@ fun FloorBoardScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun KpiChip(label: String, value: String, bg: Color, fg: Color) {
-    Surface(color = bg, contentColor = fg, shape = RoundedCornerShape(10.dp)) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+private fun FloorFilterBottomSheet(
+    doctorsOnFloor: List<Map.Entry<String, Int>>,
+    categoriesOnFloor: List<String>,
+    selectedDoctor: String?,
+    selectedCategory: String?,
+    onSelectDoctor: (String?) -> Unit,
+    onSelectCategory: (String?) -> Unit,
+    onClearAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text(label, style = MaterialTheme.typography.labelSmall)
-            Text(value, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.ExtraBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Filter & Consultant Rounds", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                if (selectedDoctor != null || selectedCategory != null) {
+                    TextButton(onClick = onClearAll) { Text("Reset") }
+                }
+            }
+
+            if (doctorsOnFloor.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Consultant Rounds (1-tap when Dr arrives)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ExpressivePillTab(
+                            label = "All Doctors",
+                            selected = selectedDoctor == null,
+                            onClick = { onSelectDoctor(null) }
+                        )
+                        doctorsOnFloor.forEach { (doc, count) ->
+                            ExpressivePillTab(
+                                label = "$doc ($count)",
+                                selected = selectedDoctor == doc,
+                                onClick = { onSelectDoctor(if (selectedDoctor == doc) null else doc) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (categoriesOnFloor.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Specialty / Clinical Unit",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ExpressivePillTab(
+                            label = "All Specialties",
+                            selected = selectedCategory == null,
+                            onClick = { onSelectCategory(null) }
+                        )
+                        categoriesOnFloor.forEach { cat ->
+                            ExpressivePillTab(
+                                label = cat,
+                                selected = selectedCategory == cat,
+                                onClick = { onSelectCategory(if (selectedCategory == cat) null else cat) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = onDismiss,
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Text("Show Matching Patients", fontWeight = FontWeight.Bold)
+            }
         }
     }
 }
@@ -714,7 +814,7 @@ private fun KpiChip(label: String, value: String, bg: Color, fg: Color) {
 @Composable
 private fun PatientFloorCard(
     chart: PatientFullChart,
-    alertReport: com.andalushospital.warddoctor.domain.VitalThresholdReport,
+    alertReport: VitalThresholdReport,
     onOpenChart: () -> Unit,
     onQuickVitals: () -> Unit,
     onQuickEvent: () -> Unit,
@@ -724,51 +824,58 @@ private fun PatientFloorCard(
 ) {
     val p = chart.patient
     val isVitalRedAlert = alertReport.hasAlert
-    val (acBg, acFg) = if (isVitalRedAlert) {
-        ClinicalPalette.criticalBg to ClinicalPalette.criticalFg
+    val (acBg, acFg) = when {
+        isVitalRedAlert -> ClinicalPalette.criticalBg to ClinicalPalette.criticalFg
+        p.careStatus == CareStatus.IN_OR -> ClinicalPalette.inOrBg to ClinicalPalette.inOrFg
+        else -> ClinicalPalette.acuityColors(p.acuity)
+    }
+
+    val cardBg = if (isVitalRedAlert) {
+        ClinicalPalette.criticalSurface
     } else {
-        ClinicalPalette.acuityColors(p.acuity)
+        MaterialTheme.colorScheme.surfaceContainer
     }
-    val (spBg, spFg) = ClinicalPalette.specialtyColors(p.specialty)
-    val cardContainerColor = if (isVitalRedAlert) {
-        ClinicalPalette.criticalBg.copy(alpha = 0.28f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLowest
-    }
-    val borderColor = when {
-        isVitalRedAlert -> ClinicalPalette.allergyBg
-        p.acuity == AcuityLevel.CRITICAL -> ClinicalPalette.criticalFg.copy(alpha = 0.5f)
-        p.acuity == AcuityLevel.WATCH -> ClinicalPalette.watchFg.copy(alpha = 0.35f)
-        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-    }
+    val cardBorder = if (isVitalRedAlert) {
+        BorderStroke(1.2.dp, ClinicalPalette.criticalAccent.copy(alpha = 0.55f))
+    } else null
 
     Card(
         onClick = onOpenChart,
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = cardContainerColor),
-        border = BorderStroke(if (isVitalRedAlert) 2.dp else if (p.acuity == AcuityLevel.CRITICAL) 1.5.dp else 1.dp, borderColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isVitalRedAlert) 2.dp else 1.dp),
+        shape = CardExpressiveShape,
+        colors = CardDefaults.cardColors(containerColor = cardBg),
+        border = cardBorder,
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            // Unmistakable Crimson Vitals Red-Flag Banner (auto-triggered by doctor's custom thresholds!)
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // 1. SLEEK SEMANTIC ALERT CALLOUT (Calm dark/light harmonized crimson — ZERO garish neon box!)
             if (isVitalRedAlert) {
                 Surface(
-                    color = ClinicalPalette.allergyBg,
-                    contentColor = ClinicalPalette.allergyFg,
-                    shape = RoundedCornerShape(10.dp),
+                    color = ClinicalPalette.criticalBg,
+                    contentColor = ClinicalPalette.criticalFg,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(4.dp)
+                                .height(20.dp)
+                                .clip(CircleShape)
+                                .background(ClinicalPalette.criticalAccent)
+                        )
+                        Icon(Icons.Rounded.Warning, contentDescription = null, modifier = Modifier.size(16.dp))
                         Text(
-                            text = "VITALS ALERT — NOTIFY DR: ${alertReport.triggeredFlags.joinToString(" • ")}",
+                            text = "${alertReport.triggeredFlags.joinToString(" • ")} — Notify Dr",
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.ExtraBold,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -776,19 +883,19 @@ private fun PatientFloorCard(
                 }
             }
 
-            // Top Row: Bold Room Badge + Specialty + Post-ICU + Care Status + Acuity
+            // 2. CORE CLINICAL IDENTITY ROW (Room Tile + Name + Diagnosis + Specialty/Dr + Direct Call)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Big Instant-Read Room Badge
+                // Expressive Rounded Room Anchor Tile
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
+                        .size(width = 58.dp, height = 58.dp)
+                        .clip(RoundedCornerShape(18.dp))
                         .background(acBg)
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
@@ -798,33 +905,32 @@ private fun PatientFloorCard(
                             color = acFg
                         )
                         Text(
-                            text = if (isVitalRedAlert) "ALERT" else p.acuity.label.uppercase(),
+                            text = when {
+                                isVitalRedAlert -> "ALERT"
+                                p.careStatus == CareStatus.IN_OR -> "IN OR"
+                                else -> p.acuity.label.uppercase()
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = acFg
+                            color = acFg.copy(alpha = 0.9f)
                         )
                     }
                 }
 
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        ClinicalPill(chart.displaySpecialty, spBg, spFg)
-                        if (p.isPostIcu && !chart.displaySpecialty.contains("ICU", ignoreCase = true)) {
-                            ClinicalPill("POST-ICU", ClinicalPalette.postIcuBg, ClinicalPalette.postIcuFg)
-                        }
-                        val (stBg, stFg) = ClinicalPalette.statusColors(p.careStatus)
-                        ClinicalPill(p.careStatus.label, stBg, stFg)
-                    }
-
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
                     // Patient Name + Age/Sex
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Text(
                             text = p.fullName,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
@@ -832,72 +938,104 @@ private fun PatientFloorCard(
                         if (p.age > 0) {
                             Text(
                                 text = "${p.age}${p.gender.shortLabel}",
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
 
-                    // Primary Diagnosis
+                    // Diagnosis
                     if (p.primaryDiagnosis.isNotBlank()) {
                         Text(
                             text = p.primaryDiagnosis,
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                }
-            }
 
-            // Attending & Resident Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = buildString {
-                        append("Dr: ${p.attendingDoctorName.ifBlank { "Unassigned" }}")
-                        if (p.residentName.isNotBlank()) append("  •  Res: ${p.residentName}")
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                    // Clean 1-line Doctor & Specialty Metadata
+                    Text(
+                        text = buildString {
+                            append(chart.displaySpecialty)
+                            if (p.isPostIcu && !chart.displaySpecialty.contains("ICU", true)) append(" • Post-ICU")
+                            if (p.careStatus != CareStatus.ADMITTED) append(" • ${p.careStatus.label}")
+                            if (p.attendingDoctorName.isNotBlank()) append(" • ${p.attendingDoctorName}")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
                 if (p.attendingDoctorPhone.isNotBlank()) {
-                    IconButton(
+                    ExpressiveTonalIconButton(
+                        icon = Icons.Rounded.Phone,
+                        contentDescription = "Call Attending",
                         onClick = { onDialDoctor(p.attendingDoctorPhone) },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Phone,
-                            contentDescription = "Call Doctor",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
+                        circular = true,
+                        modifier = Modifier.size(38.dp)
+                    )
                 }
             }
 
-            // Clinical Alert Flags Strip (Allergy, NPO, Anticoag, Paper Pending, Custom Tags)
+            // 3. COMPACT SAFETY, OB/GYN (Rh/GA/EDD) & PAPERWORK PILLS
+            val obSummaryPill = remember(p.lmpDateIso) {
+                com.andalushospital.warddoctor.domain.ObstetricCalculator.compactSummaryPill(p.lmpDateIso)
+            }
+            val isRhNeg = com.andalushospital.warddoctor.domain.ObstetricCalculator.isRhNegative(p.bloodGroupRh)
+            val hasObAlert = isRhNeg || p.obVaginalBleeding || p.obLiquorLeak || p.obAbdominalPain ||
+                p.obFetalMovement.equals("Reduced", true) || p.obFetalMovement.equals("Absent", true)
             val hasFlags = p.allergies.isNotBlank() || p.isNpo || p.isOnAnticoagulant ||
-                p.isFallRisk || chart.customTagList.isNotEmpty() || chart.totalUnchartedPaperItems > 0
+                p.isFallRisk || chart.customTagList.isNotEmpty() || chart.totalUnchartedPaperItems > 0 ||
+                p.bloodGroupRh.isNotBlank() || obSummaryPill != null || hasObAlert
             if (hasFlags) {
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (p.allergies.isNotBlank()) {
+                    if (isRhNeg) {
                         ClinicalPill(
-                            "ALLERGY: ${p.allergies}",
+                            "Rh- (${p.bloodGroupRh}) • Anti-D",
                             ClinicalPalette.allergyBg,
                             ClinicalPalette.allergyFg,
-                            icon = Icons.Default.Warning
+                            icon = Icons.Rounded.Warning
+                        )
+                    } else if (p.bloodGroupRh.isNotBlank()) {
+                        ClinicalPill("Blood: ${p.bloodGroupRh}", ClinicalPalette.bloodBg, ClinicalPalette.bloodFg)
+                    }
+                    if (obSummaryPill != null) {
+                        val obFormula = com.andalushospital.warddoctor.domain.ObstetricCalculator.formatObstetricFormula(
+                            p.obGravida, p.obNvdCount, p.obCsCount, p.obAbortionCount, p.obstetricSummary
+                        )
+                        val label = if (obFormula.isNotBlank()) "$obFormula • $obSummaryPill" else obSummaryPill
+                        ClinicalPill(label, ClinicalPalette.postIcuBg, ClinicalPalette.postIcuFg)
+                    }
+                    if (p.obFetalMovement.equals("Absent", true) || p.obFetalMovement.equals("Reduced", true)) {
+                        ClinicalPill(
+                            "Fetal Mvmt: ${p.obFetalMovement}",
+                            ClinicalPalette.criticalBg,
+                            ClinicalPalette.criticalFg,
+                            icon = Icons.Rounded.Warning
+                        )
+                    }
+                    if (p.obVaginalBleeding) {
+                        ClinicalPill("PV Bleeding", ClinicalPalette.criticalBg, ClinicalPalette.criticalFg)
+                    }
+                    if (p.obLiquorLeak) {
+                        ClinicalPill("Liquor Leak", ClinicalPalette.inOrBg, ClinicalPalette.inOrFg)
+                    }
+                    if (p.obAbdominalPain) {
+                        ClinicalPill("Abd Pain", ClinicalPalette.watchBg, ClinicalPalette.watchFg)
+                    }
+                    if (p.allergies.isNotBlank()) {
+                        ClinicalPill(
+                            "Allergy: ${p.allergies}",
+                            ClinicalPalette.allergyBg,
+                            ClinicalPalette.allergyFg,
+                            icon = Icons.Rounded.Warning
                         )
                     }
                     if (p.isNpo) {
@@ -907,23 +1045,23 @@ private fun PatientFloorCard(
                         ClinicalPill("Anticoag", ClinicalPalette.bloodBg, ClinicalPalette.bloodFg)
                     }
                     if (p.isFallRisk) {
-                        ClinicalPill("Fall Risk", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    chart.customTagList.forEach { tag ->
-                        ClinicalPill(tag, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+                        ClinicalPill("Fall Risk", MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (chart.totalUnchartedPaperItems > 0) {
                         ClinicalPill(
                             "${chart.totalUnchartedPaperItems} Paper Pending",
                             ClinicalPalette.watchBg,
                             ClinicalPalette.watchFg,
-                            icon = Icons.Default.Description
+                            icon = Icons.Rounded.Description
                         )
+                    }
+                    chart.customTagList.forEach { tag ->
+                        ClinicalPill(tag, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
                     }
                 }
             }
 
-            // Latest Vitals Bar using the Doctor's Custom Thresholds!
+            // 4. HARMONIOUS 4-COLUMN VITALS STRIP (Theme-aware! Only abnormal values glow crimson!)
             val v = chart.latestVital
             if (v != null) {
                 Row(
@@ -935,7 +1073,7 @@ private fun PatientFloorCard(
                         label = "BP",
                         value = if (v.bpSystolic != null && v.bpDiastolic != null) "${v.bpSystolic}/${v.bpDiastolic}" else "—",
                         isAbnormal = alertReport.isBpAbnormal,
-                        modifier = Modifier.weight(1.1f)
+                        modifier = Modifier.weight(1.15f)
                     )
                     VitalMetricCell(
                         label = "Pulse",
@@ -944,7 +1082,7 @@ private fun PatientFloorCard(
                         modifier = Modifier.weight(0.85f)
                     )
                     VitalMetricCell(
-                        label = "SpO2",
+                        label = "SpO₂",
                         value = v.spo2?.let { "$it%" } ?: "—",
                         isAbnormal = alertReport.isSpo2Abnormal,
                         modifier = Modifier.weight(0.85f)
@@ -956,6 +1094,7 @@ private fun PatientFloorCard(
                         modifier = Modifier.weight(0.85f)
                     )
                 }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -967,7 +1106,6 @@ private fun PatientFloorCard(
                             if (v.rbs != null) append("RBS ${v.rbs}  •  ")
                             if (v.temperature != null) append("${"%.1f".format(v.temperature)}°C  •  ")
                             append(ClinicalTimeUtils.formatTime24(v.recordedAt))
-                            append(" (${ClinicalTimeUtils.formatRelativeAgo(v.recordedAt)})")
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -975,55 +1113,72 @@ private fun PatientFloorCard(
                 }
             }
 
-            // Recent Event / Complaint / Doctor Response Callout
+            // 5. CALM LATEST EVENT PREVIEW (Subtle dot indicator — never garish pastel wash!)
             val ev = chart.latestEvent
             if (ev != null) {
-                val evBg = when (ev.severity.name) {
-                    "CRITICAL" -> ClinicalPalette.criticalBg.copy(alpha = 0.7f)
-                    "WARNING" -> ClinicalPalette.watchBg.copy(alpha = 0.7f)
-                    else -> MaterialTheme.colorScheme.surfaceContainerLow
+                val dotColor = when (ev.severity.name) {
+                    "CRITICAL" -> ClinicalPalette.criticalAccent
+                    "WARNING" -> ClinicalPalette.watchFg
+                    else -> MaterialTheme.colorScheme.primary
                 }
                 Surface(
-                    color = evBg,
-                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
-                        Text(
-                            text = "${ClinicalTimeUtils.formatTimeRange(ev.createdAt, ev.endAt)} — ${ev.title}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 5.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(dotColor)
                         )
-                        val detailLine = ev.doctorResponse.ifBlank { ev.details }
-                        if (detailLine.isNotBlank()) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = detailLine,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
+                                text = "${ClinicalTimeUtils.formatTimeRange(ev.createdAt, ev.endAt)} • ${ev.title}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val detailLine = ev.doctorResponse.ifBlank { ev.details }
+                            if (detailLine.isNotBlank()) {
+                                Text(
+                                    text = detailLine,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // One-Tap Quick Actions Row
+            // 6. CLEAN 1-TAP QUICK ACTION PILLS (Exact equal alignment, ZERO FAB overlap!)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                QuickActionChip("Vitals", Icons.Default.MonitorHeart, onQuickVitals, Modifier.weight(1f), emphasized = true)
-                QuickActionChip("Event", Icons.AutoMirrored.Filled.NoteAdd, onQuickEvent, Modifier.weight(1f))
-                QuickActionChip("Call Dr", Icons.Default.Phone, onQuickCallDoctor, Modifier.weight(1f), emphasized = isVitalRedAlert)
-                QuickActionChip("Voice", Icons.Default.Mic, onQuickVoice, Modifier.weight(0.95f))
+                QuickActionChip("Vitals", Icons.Rounded.MonitorHeart, onQuickVitals, Modifier.weight(1f), emphasized = true)
+                QuickActionChip("Event", Icons.AutoMirrored.Rounded.NoteAdd, onQuickEvent, Modifier.weight(1f))
+                QuickActionChip("Call Dr", Icons.Rounded.Phone, onQuickCallDoctor, Modifier.weight(1f), emphasized = isVitalRedAlert)
+                QuickActionChip("Voice", Icons.Rounded.Mic, onQuickVoice, Modifier.weight(0.95f))
             }
         }
     }
 }
 
+/**
+ * PixelPlayer-inspired Expressive Room Grid Tile (2-column spacious rounded-22dp tonal cards!).
+ */
 @Composable
 private fun RoomGridTile(
     roomNumber: Int,
@@ -1034,47 +1189,47 @@ private fun RoomGridTile(
     if (chart == null) {
         Surface(
             onClick = onClick,
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.height(104.dp)
+            shape = CardExpressiveShape,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.height(114.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(10.dp),
+                    .padding(14.dp),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
                     roomNumber.toString(),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                 )
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
-                    Text("Empty • Admit", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                    Text("Empty • Admit", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }
             }
         }
     } else {
         val p = chart.patient
-        val (acBg, acFg) = if (hasVitalAlert) {
-            ClinicalPalette.criticalBg to ClinicalPalette.criticalFg
-        } else {
-            ClinicalPalette.acuityColors(p.acuity)
+        val (acBg, acFg) = when {
+            hasVitalAlert -> ClinicalPalette.criticalBg to ClinicalPalette.criticalFg
+            p.careStatus == CareStatus.IN_OR -> ClinicalPalette.inOrBg to ClinicalPalette.inOrFg
+            else -> ClinicalPalette.acuityColors(p.acuity)
         }
         Surface(
             onClick = onClick,
-            shape = RoundedCornerShape(14.dp),
-            color = if (hasVitalAlert) ClinicalPalette.criticalBg else acBg.copy(alpha = 0.55f),
-            border = BorderStroke(if (hasVitalAlert) 2.dp else 1.2.dp, if (hasVitalAlert) ClinicalPalette.allergyBg else acFg.copy(alpha = 0.45f)),
-            modifier = Modifier.height(104.dp)
+            shape = CardExpressiveShape,
+            color = acBg,
+            contentColor = acFg,
+            border = if (hasVitalAlert) BorderStroke(1.5.dp, ClinicalPalette.criticalAccent) else null,
+            modifier = Modifier.height(114.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(9.dp),
+                    .padding(14.dp),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
@@ -1084,35 +1239,50 @@ private fun RoomGridTile(
                 ) {
                     Text(
                         roomNumber.toString(),
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.ExtraBold,
                         color = acFg
                     )
+                    Surface(
+                        shape = CircleShape,
+                        color = acFg.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = when {
+                                hasVitalAlert -> "ALERT"
+                                p.careStatus == CareStatus.IN_OR -> "IN OR"
+                                p.isPostIcu -> "POST-ICU"
+                                else -> p.specialty.shortCode
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = acFg,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        if (hasVitalAlert) "⚠ ALERT" else if (p.isPostIcu) "P-ICU" else p.specialty.shortCode,
-                        style = MaterialTheme.typography.labelSmall,
+                        p.fullName,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        color = acFg
+                        color = acFg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val v = chart.latestVital
+                    Text(
+                        text = when {
+                            p.careStatus == CareStatus.IN_OR -> "In Operating Room"
+                            v != null && v.bpSystolic != null -> "BP ${v.bpSystolic}/${v.bpDiastolic ?: "-"} • SpO₂ ${v.spo2 ?: "-"}%"
+                            else -> p.careStatus.label
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = acFg.copy(alpha = 0.82f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text(
-                    p.fullName,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val v = chart.latestVital
-                Text(
-                    text = when {
-                        p.careStatus == CareStatus.IN_OR -> "IN OR"
-                        v != null && v.bpSystolic != null -> "${v.bpSystolic}/${v.bpDiastolic ?: "-"} • ${v.spo2 ?: "-"}%"
-                        else -> p.careStatus.label
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
             }
         }
     }
@@ -1142,22 +1312,24 @@ fun ShiftAndFloorSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
+                .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                "Select Today's Shift & Assigned Floor",
+                "Select Shift & Assigned Floor",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
             Text(
-                "Pick the single floor you are covering this shift at ${prefs.hospitalName}. You can also add new floors or shift types.",
+                "Pick the floor you are covering this shift at ${prefs.hospitalName}.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1170,15 +1342,15 @@ fun ShiftAndFloorSheet(
             ) {
                 Text("Assigned Floor", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 TextButton(onClick = { showAddFloorDialog = true }) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Add Floor")
                 }
             }
 
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 floors.forEach { fl ->
@@ -1186,22 +1358,24 @@ fun ShiftAndFloorSheet(
                     val isSel = fl.floorNumber == selectedFloorNum
                     Surface(
                         onClick = { selectedFloorNum = fl.floorNumber },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isSel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(
-                            if (isSel) 2.dp else 1.dp,
-                            if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                        ),
-                        modifier = Modifier.width(156.dp)
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (isSel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                        border = if (isSel) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                        modifier = Modifier.width(154.dp)
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(fl.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(
+                                fl.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isSel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                            )
                             Text(
                                 "Rooms ${fl.roomRangeLabel} (${fl.roomCount})",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (isSel) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Spacer(Modifier.height(4.dp))
+                            Spacer(Modifier.height(6.dp))
                             Text(
                                 "${stats?.occupiedCount ?: 0} occupied • ${stats?.criticalCount ?: 0} crit",
                                 style = MaterialTheme.typography.labelMedium,
@@ -1212,7 +1386,7 @@ fun ShiftAndFloorSheet(
                 }
             }
 
-            // Shift Type Chips + Custom Shift Option
+            // Shift Type Pills
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1220,12 +1394,15 @@ fun ShiftAndFloorSheet(
             ) {
                 Text("Shift Schedule", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 TextButton(onClick = { showAddShiftDialog = true }) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Custom Shift")
                 }
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 ShiftType.entries.forEach { st ->
                     FilterChip(
                         selected = customShiftLabel.isBlank() && selectedShiftType == st,
@@ -1233,6 +1410,7 @@ fun ShiftAndFloorSheet(
                             selectedShiftType = st
                             customShiftLabel = ""
                         },
+                        shape = CircleShape,
                         label = { Text(st.label) }
                     )
                 }
@@ -1240,16 +1418,18 @@ fun ShiftAndFloorSheet(
                     FilterChip(
                         selected = customShiftLabel == opt.label,
                         onClick = { customShiftLabel = opt.label },
+                        shape = CircleShape,
                         label = { Text(opt.label) }
                     )
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = dateLabel,
                     onValueChange = { dateLabel = it },
                     label = { Text("Shift Date") },
+                    shape = RoundedCornerShape(16.dp),
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
@@ -1257,6 +1437,7 @@ fun ShiftAndFloorSheet(
                     value = doctorName,
                     onValueChange = { doctorName = it },
                     label = { Text("Your Name") },
+                    shape = RoundedCornerShape(16.dp),
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
@@ -1273,9 +1454,12 @@ fun ShiftAndFloorSheet(
                     )
                     onDismiss()
                 },
-                modifier = Modifier.fillMaxWidth()
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
             ) {
-                Text("Start / Switch to Selected Floor")
+                Text("Start / Switch to Selected Floor", fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -1335,6 +1519,7 @@ fun AddOrEditFloorDialog(
                     },
                     enabled = initial == null,
                     label = { Text("Floor Number (e.g. 4, 8, 11)") },
+                    shape = RoundedCornerShape(16.dp),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1342,6 +1527,7 @@ fun AddOrEditFloorDialog(
                     value = titleText,
                     onValueChange = { titleText = it },
                     label = { Text("Floor Name (e.g. 8th Floor / VIP Wing)") },
+                    shape = RoundedCornerShape(16.dp),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1350,6 +1536,7 @@ fun AddOrEditFloorDialog(
                         value = roomCountText,
                         onValueChange = { roomCountText = it.filter { c -> c.isDigit() }.take(2) },
                         label = { Text("Room Count") },
+                        shape = RoundedCornerShape(16.dp),
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -1357,6 +1544,7 @@ fun AddOrEditFloorDialog(
                         value = roomBaseText,
                         onValueChange = { roomBaseText = it.filter { c -> c.isDigit() }.take(4) },
                         label = { Text("Room Prefix (e.g. 800)") },
+                        shape = RoundedCornerShape(16.dp),
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )

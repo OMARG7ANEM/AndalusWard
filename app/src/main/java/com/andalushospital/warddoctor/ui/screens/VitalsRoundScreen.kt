@@ -1,6 +1,7 @@
 package com.andalushospital.warddoctor.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,29 +12,28 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Badge
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.MonitorHeart
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.rounded.Badge
+import androidx.compose.material.icons.rounded.Calculate
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.MonitorHeart
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -42,32 +42,41 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.andalushospital.warddoctor.data.model.CareStatus
 import com.andalushospital.warddoctor.data.model.PatientFullChart
 import com.andalushospital.warddoctor.domain.ClinicalTimeUtils
+import com.andalushospital.warddoctor.domain.VitalAlertEvaluator
 import com.andalushospital.warddoctor.ui.WardViewModel
 import com.andalushospital.warddoctor.ui.components.ClinicalPill
 import com.andalushospital.warddoctor.ui.components.EmptyWardState
+import com.andalushospital.warddoctor.ui.components.ExpressiveConnectedToggleRow
+import com.andalushospital.warddoctor.ui.components.ExpressiveTonalIconButton
+import com.andalushospital.warddoctor.ui.components.ExpressiveWorkspaceSheet
 import com.andalushospital.warddoctor.ui.components.News2Badge
 import com.andalushospital.warddoctor.ui.components.VitalMetricCell
+import com.andalushospital.warddoctor.ui.theme.CardExpressiveShape
 import com.andalushospital.warddoctor.ui.theme.ClinicalPalette
 
 /**
- * Fast Room-to-Room Vitals Rounding Screen:
- * Shows progress across all occupied rooms on the active floor, prioritizes overdue/unvitaled rooms,
- * and lets the doctor walk room-by-room with "Save & Next Room ->" in 4 seconds per patient!
+ * Fast Room-to-Room Vitals Rounding Screen (PixelPlayer Material 3 Expressive layout):
+ * Harmonious top canvas + rounded workspace sheet + custom threshold alert awareness + Save & Next Room.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VitalsRoundScreen(
     viewModel: WardViewModel,
     onOpenPatient: (Long) -> Unit,
-    onOpenResidentsSheet: () -> Unit
+    onOpenResidentsSheet: () -> Unit,
+    onOpenCalculators: () -> Unit = {}
 ) {
+    val prefs by viewModel.sessionPrefs.collectAsState()
     val activeFloor by viewModel.activeFloor.collectAsState()
     val charts by viewModel.activeFloorCharts.collectAsState()
+    val thresholds = prefs.vitalThresholds
 
     var sortDueFirst by remember { mutableStateOf(true) }
     var activeVitalIndex by remember { mutableStateOf<Int?>(null) }
@@ -93,137 +102,175 @@ fun VitalsRoundScreen(
     }
     val progress = if (orderedCharts.isEmpty()) 0f else checkedRecentlyCount.toFloat() / orderedCharts.size.toFloat()
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("Vitals Round Mode", fontWeight = FontWeight.Bold)
-                        Text(
-                            "${activeFloor.title} • BP, Pulse, SpO2 & Ward GCS",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                actions = {
-                    FilledTonalIconButton(onClick = onOpenResidentsSheet) {
-                        Icon(Icons.Default.Badge, contentDescription = "On-Call Team")
-                    }
-                }
-            )
-        }
-    ) { innerPadding ->
-        Column(
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .statusBarsPadding()
+    ) {
+        // 1. EXPRESSIVE HEADER (Matches FloorBoardScreen & Bottom Bar symmetry!)
+        Row(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Vitals Round",
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "${activeFloor.title} • $checkedRecentlyCount/${orderedCharts.size} checked (last 4h)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ExpressiveTonalIconButton(
+                    icon = Icons.Rounded.Calculate,
+                    contentDescription = "Ward Calculators",
+                    onClick = onOpenCalculators,
+                    circular = true
+                )
+                ExpressiveTonalIconButton(
+                    icon = Icons.Rounded.Badge,
+                    contentDescription = "On-Call Team",
+                    onClick = onOpenResidentsSheet,
+                    circular = true
+                )
+            }
+        }
+
+        // Progress Bar + Connected Toggle right on top canvas
+        if (orderedCharts.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(CircleShape),
+                    strokeCap = StrokeCap.Round,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerLowest
+                )
+                ExpressiveConnectedToggleRow(
+                    labels = listOf("Due First", "By Room #"),
+                    selectedIndex = if (sortDueFirst) 0 else 1,
+                    onSelect = { sortDueFirst = (it == 0) }
+                )
+            }
+        }
+
+        // 2. ROUNDED WORKSPACE SHEET
+        ExpressiveWorkspaceSheet(modifier = Modifier.weight(1f)) {
             if (orderedCharts.isEmpty()) {
                 EmptyWardState(
-                    icon = Icons.Default.MonitorHeart,
+                    icon = Icons.Rounded.MonitorHeart,
                     title = "No Patients on ${activeFloor.title}",
                     subtitle = "Admit patients or switch floors to start your vitals round."
                 )
             } else {
-                // Progress Card + Start Round Button
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
-                    shape = RoundedCornerShape(18.dp),
+                // Sheet Toolbar: Start Round Expressive Pill
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                        .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        onClick = { activeVitalIndex = 0 },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.height(44.dp)
+                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 18.dp)
                         ) {
-                            Column {
-                                Text(
-                                    "Round Progress (Last 4h)",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                                Text(
-                                    "$checkedRecentlyCount of ${orderedCharts.size} rooms checked",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
-                            Button(onClick = { activeVitalIndex = 0 }) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Start Round")
-                            }
-                        }
-                        LinearProgressIndicator(
-                            progress = { progress },
-                            modifier = Modifier.fillMaxWidth().height(8.dp),
-                            trackColor = MaterialTheme.colorScheme.surface
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = sortDueFirst,
-                                onClick = { sortDueFirst = true },
-                                label = { Text("Due First") }
-                            )
-                            FilterChip(
-                                selected = !sortDueFirst,
-                                onClick = { sortDueFirst = false },
-                                label = { Text("By Room #") }
-                            )
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Start Room-by-Room Round", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                         }
                     }
+                    Text(
+                        text = "${orderedCharts.size} rooms",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 LazyColumn(
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 100.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     itemsIndexed(orderedCharts, key = { _, c -> c.patient.id }) { idx, chart ->
                         val p = chart.patient
                         val v = chart.latestVital
+                        val alertReport = VitalAlertEvaluator.evaluate(v, thresholds)
                         val isFresh = v != null && (now - v.recordedAt) < fourHoursMs
+
                         Card(
                             onClick = { activeVitalIndex = idx },
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
-                            border = BorderStroke(
-                                1.dp,
-                                if (!isFresh) ClinicalPalette.watchFg.copy(alpha = 0.4f)
-                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                            )
+                            shape = CardExpressiveShape,
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (alertReport.hasAlert) ClinicalPalette.criticalSurface
+                                else MaterialTheme.colorScheme.surfaceContainer
+                            ),
+                            border = when {
+                                alertReport.hasAlert -> BorderStroke(1.2.dp, ClinicalPalette.criticalAccent.copy(alpha = 0.55f))
+                                !isFresh -> BorderStroke(1.dp, ClinicalPalette.watchFg.copy(alpha = 0.35f))
+                                else -> null
+                            }
                         ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
                                         ClinicalPill(
                                             text = "Room ${p.roomNumber}",
-                                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                            containerColor = if (alertReport.hasAlert) ClinicalPalette.criticalBg else MaterialTheme.colorScheme.primaryContainer,
+                                            contentColor = if (alertReport.hasAlert) ClinicalPalette.criticalFg else MaterialTheme.colorScheme.onPrimaryContainer
                                         )
-                                        Column {
-                                            Text(p.fullName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                p.fullName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                             Text(
                                                 "${chart.displaySpecialty} • ${p.primaryDiagnosis}",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
+                                    Spacer(Modifier.width(8.dp))
                                     if (isFresh) {
-                                        Icon(Icons.Default.CheckCircle, contentDescription = "Checked", tint = ClinicalPalette.stableFg)
+                                        Icon(Icons.Rounded.CheckCircle, contentDescription = "Checked", tint = ClinicalPalette.stableFg)
                                     } else {
-                                        Icon(Icons.Default.Schedule, contentDescription = "Due", tint = ClinicalPalette.watchFg)
+                                        Icon(Icons.Rounded.Schedule, contentDescription = "Due", tint = ClinicalPalette.watchFg)
                                     }
                                 }
 
@@ -232,12 +279,12 @@ fun VitalsRoundScreen(
                                         VitalMetricCell(
                                             "BP",
                                             if (v.bpSystolic != null && v.bpDiastolic != null) "${v.bpSystolic}/${v.bpDiastolic}" else "—",
-                                            isAbnormal = (v.bpSystolic != null && (v.bpSystolic <= 95 || v.bpSystolic >= 160)),
-                                            modifier = Modifier.weight(1.1f)
+                                            isAbnormal = alertReport.isBpAbnormal,
+                                            modifier = Modifier.weight(1.15f)
                                         )
-                                        VitalMetricCell("Pulse", v.heartRate?.toString() ?: "—", isAbnormal = v.heartRate != null && (v.heartRate > 110 || v.heartRate < 50), modifier = Modifier.weight(0.85f))
-                                        VitalMetricCell("SpO2", v.spo2?.let { "$it%" } ?: "—", isAbnormal = v.spo2 != null && v.spo2 < 94, modifier = Modifier.weight(0.85f))
-                                        VitalMetricCell("GCS", "${v.gcs ?: 15}/15", isAbnormal = (v.gcs ?: 15) < 15, modifier = Modifier.weight(0.85f))
+                                        VitalMetricCell("Pulse", v.heartRate?.toString() ?: "—", isAbnormal = alertReport.isHrAbnormal, modifier = Modifier.weight(0.85f))
+                                        VitalMetricCell("SpO₂", v.spo2?.let { "$it%" } ?: "—", isAbnormal = alertReport.isSpo2Abnormal, modifier = Modifier.weight(0.85f))
+                                        VitalMetricCell("GCS", "${v.gcs ?: 15}/15", isAbnormal = alertReport.isGcsAbnormal, modifier = Modifier.weight(0.85f))
                                     }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -262,16 +309,18 @@ fun VitalsRoundScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     FilledTonalButton(
                                         onClick = { activeVitalIndex = idx },
+                                        shape = CircleShape,
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Icon(Icons.Default.MonitorHeart, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Rounded.MonitorHeart, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text("Record Vitals")
                                     }
                                     Button(
                                         onClick = { onOpenPatient(p.id) },
+                                        shape = CircleShape,
                                         modifier = Modifier.weight(0.75f)
-                                    ) { Text("Open Chart") }
+                                    ) { Text("Chart") }
                                 }
                             }
                         }

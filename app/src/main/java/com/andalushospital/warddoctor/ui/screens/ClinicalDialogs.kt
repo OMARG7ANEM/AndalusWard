@@ -66,8 +66,11 @@ import com.andalushospital.warddoctor.data.model.TaskCategory
 import com.andalushospital.warddoctor.data.repo.DispatchedOrderDraft
 import com.andalushospital.warddoctor.domain.ClinicalTimeUtils
 import com.andalushospital.warddoctor.domain.News2Calculator
+import com.andalushospital.warddoctor.domain.ObstetricCalculator
 import com.andalushospital.warddoctor.ui.components.ClinicalTimeInputRow
 import com.andalushospital.warddoctor.ui.components.News2Badge
+import com.andalushospital.warddoctor.ui.components.ObGynClerkingCard
+import com.andalushospital.warddoctor.ui.components.ObGynDraftState
 import com.andalushospital.warddoctor.ui.components.WardGcsSelector
 import com.andalushospital.warddoctor.ui.theme.ClinicalPalette
 
@@ -112,6 +115,13 @@ fun AdmitPatientDialog(
     var showNewSpec by remember { mutableStateOf(false) }
     var newTagText by remember { mutableStateOf("") }
     var showNewTag by remember { mutableStateOf(false) }
+    var obDraft by remember { mutableStateOf(ObGynDraftState()) }
+    var showObForFemale by remember { mutableStateOf(false) }
+    val isObCase = specialty == Specialty.OB_GYN ||
+        customSpec.contains("ob", ignoreCase = true) ||
+        customSpec.contains("gyn", ignoreCase = true) ||
+        customSpec.contains("نسا", ignoreCase = true) ||
+        (gender == Gender.FEMALE && showObForFemale)
 
     // Auto-suggest today's on-call resident matching the selected specialty
     val suggestedResident = remember(doctors, specialty, customSpec) {
@@ -195,6 +205,7 @@ fun AdmitPatientDialog(
                                 specialty = sp
                                 customSpec = ""
                                 if (sp == Specialty.POST_ICU) isPostIcu = true
+                                if (sp == Specialty.OB_GYN) gender = Gender.FEMALE
                             },
                             label = { Text(sp.label) }
                         )
@@ -235,6 +246,22 @@ fun AdmitPatientDialog(
                             }
                         }) { Text("Add") }
                     }
+                }
+
+                // OB / GYN Dedicated Clerking Card (auto-shown for OB/GYN, optional toggle for any female patient)
+                if (gender == Gender.FEMALE && specialty != Specialty.OB_GYN) {
+                    FilterChip(
+                        selected = showObForFemale,
+                        onClick = { showObForFemale = !showObForFemale },
+                        label = { Text(if (showObForFemale) "OB / GYN Sheet Active ✓" else "+ Add OB / GYN (Rh, LMP, Gravida)") }
+                    )
+                }
+                AnimatedVisibility(visible = isObCase) {
+                    ObGynClerkingCard(
+                        state = obDraft,
+                        onStateChange = { obDraft = it },
+                        compactMode = true
+                    )
                 }
 
                 OutlinedTextField(
@@ -423,6 +450,18 @@ fun AdmitPatientDialog(
                             allergies = allergies.trim(),
                             customTags = selectedCustomTags.joinToString(", "),
                             isNpo = isNpo,
+                            bloodGroupRh = obDraft.bloodGroupRh.trim(),
+                            lmpDateIso = ObstetricCalculator.normalizeToIso(obDraft.lmpInput),
+                            obstetricSummary = obDraft.formattedFormula,
+                            obGravida = obDraft.gravida,
+                            obNvdCount = obDraft.nvdCount,
+                            obCsCount = obDraft.csCount,
+                            obAbortionCount = obDraft.abortionCount,
+                            obLiquorLeak = obDraft.liquorLeak,
+                            obVaginalBleeding = obDraft.vaginalBleeding,
+                            obAbdominalPain = obDraft.abdominalPain,
+                            obFetalMovement = obDraft.fetalMovement,
+                            obNotes = obDraft.obNotes.trim(),
                             chiefComplaint = chiefComplaint.trim(),
                             isSurgicalCase = careStatus in listOf(CareStatus.PRE_OP, CareStatus.IN_OR, CareStatus.POST_OP) ||
                                 specialty in listOf(Specialty.GENERAL_SURGERY, Specialty.ORTHOPEDICS, Specialty.UROLOGY, Specialty.OB_GYN),

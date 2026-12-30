@@ -7,19 +7,23 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Checklist
-import androidx.compose.material.icons.filled.LocalHospital
-import androidx.compose.material.icons.filled.MonitorHeart
-import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.LocalHospital
+import androidx.compose.material.icons.rounded.MonitorHeart
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -29,6 +33,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -68,7 +76,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: WardViewModel = viewModel()
             val prefs by viewModel.sessionPrefs.collectAsState()
-            AndalusWardTheme(themeMode = prefs.themeMode) {
+            AndalusWardTheme(
+                themeMode = prefs.themeMode,
+                colorPalette = prefs.colorPalette
+            ) {
                 AndalusWardRoot(viewModel = viewModel)
             }
         }
@@ -89,6 +100,7 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
     val radarBadgeCount = (activeStats?.openTasksCount ?: 0) + (activeStats?.unchartedPaperCount ?: 0)
 
     var showOnCallTeamSheet by remember { mutableStateOf(false) }
+    var showCalculatorsSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(snackbarMsg) {
         snackbarMsg?.let { msg ->
@@ -100,69 +112,117 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
     val topLevelRoutes = setOf(Routes.FLOOR, Routes.VITALS, Routes.TODO, Routes.HANDOVER)
     val showBottomBar = currentRoute in topLevelRoutes
 
+    val navItemColors = NavigationBarItemDefaults.colors(
+        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        selectedTextColor = MaterialTheme.colorScheme.primary,
+        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             if (showBottomBar) {
-                NavigationBar {
-                    NavigationBarItem(
-                        selected = currentRoute == Routes.FLOOR,
-                        onClick = {
-                            navController.navigate(Routes.FLOOR) {
-                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
-                        icon = { Icon(Icons.Default.LocalHospital, contentDescription = "Floor") },
-                        label = { Text("Floor") }
-                    )
-                    NavigationBarItem(
-                        selected = currentRoute == Routes.VITALS,
-                        onClick = {
-                            navController.navigate(Routes.VITALS) {
-                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
-                        icon = { Icon(Icons.Default.MonitorHeart, contentDescription = "Vitals") },
-                        label = { Text("Vitals") }
-                    )
-                    NavigationBarItem(
-                        selected = currentRoute == Routes.TODO,
-                        onClick = {
-                            navController.navigate(Routes.TODO) {
-                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
-                        icon = {
-                            BadgedBox(
-                                badge = {
-                                    if (radarBadgeCount > 0) {
-                                        Badge { Text(radarBadgeCount.coerceAtMost(99).toString()) }
-                                    }
+                // PixelPlayer-inspired rounded-top expressive navigation bar
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                    tonalElevation = 2.dp,
+                    shadowElevation = 6.dp
+                ) {
+                    NavigationBar(
+                        containerColor = Color.Transparent,
+                        tonalElevation = 0.dp,
+                        modifier = Modifier.clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                    ) {
+                        NavigationBarItem(
+                            selected = currentRoute == Routes.FLOOR,
+                            onClick = {
+                                navController.navigate(Routes.FLOOR) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
                                 }
-                            ) {
-                                Icon(Icons.Default.Checklist, contentDescription = "To-Do")
+                            },
+                            colors = navItemColors,
+                            icon = { Icon(Icons.Rounded.LocalHospital, contentDescription = "Floor") },
+                            label = {
+                                Text(
+                                    "Floor",
+                                    fontWeight = if (currentRoute == Routes.FLOOR) FontWeight.Bold else FontWeight.Medium
+                                )
                             }
-                        },
-                        label = { Text("To-Do") }
-                    )
-                    NavigationBarItem(
-                        selected = currentRoute == Routes.HANDOVER,
-                        onClick = {
-                            navController.navigate(Routes.HANDOVER) {
-                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
+                        )
+                        NavigationBarItem(
+                            selected = currentRoute == Routes.VITALS,
+                            onClick = {
+                                navController.navigate(Routes.VITALS) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            colors = navItemColors,
+                            icon = { Icon(Icons.Rounded.MonitorHeart, contentDescription = "Vitals") },
+                            label = {
+                                Text(
+                                    "Vitals",
+                                    fontWeight = if (currentRoute == Routes.VITALS) FontWeight.Bold else FontWeight.Medium
+                                )
                             }
-                        },
-                        icon = { Icon(Icons.Default.SwapHoriz, contentDescription = "Handover") },
-                        label = { Text("Handover") }
-                    )
+                        )
+                        NavigationBarItem(
+                            selected = currentRoute == Routes.TODO,
+                            onClick = {
+                                navController.navigate(Routes.TODO) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            colors = navItemColors,
+                            icon = {
+                                BadgedBox(
+                                    badge = {
+                                        if (radarBadgeCount > 0) {
+                                            Badge(
+                                                containerColor = MaterialTheme.colorScheme.error,
+                                                contentColor = MaterialTheme.colorScheme.onError
+                                            ) { Text(radarBadgeCount.coerceAtMost(99).toString()) }
+                                        }
+                                    }
+                                ) {
+                                    Icon(Icons.Rounded.Checklist, contentDescription = "To-Do")
+                                }
+                            },
+                            label = {
+                                Text(
+                                    "To-Do",
+                                    fontWeight = if (currentRoute == Routes.TODO) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        )
+                        NavigationBarItem(
+                            selected = currentRoute == Routes.HANDOVER,
+                            onClick = {
+                                navController.navigate(Routes.HANDOVER) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            colors = navItemColors,
+                            icon = { Icon(Icons.Rounded.SwapHoriz, contentDescription = "Handover") },
+                            label = {
+                                Text(
+                                    "Handover",
+                                    fontWeight = if (currentRoute == Routes.HANDOVER) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -190,7 +250,8 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
                     VitalsRoundScreen(
                         viewModel = viewModel,
                         onOpenPatient = { id -> navController.navigate(Routes.patient(id)) },
-                        onOpenResidentsSheet = { showOnCallTeamSheet = true }
+                        onOpenResidentsSheet = { showOnCallTeamSheet = true },
+                        onOpenCalculators = { showCalculatorsSheet = true }
                     )
                 }
 
@@ -207,7 +268,8 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
                         viewModel = viewModel,
                         onOpenAiHub = { navController.navigate(Routes.ai(null)) },
                         onOpenResidentsSheet = { showOnCallTeamSheet = true },
-                        onOpenSettings = { navController.navigate(Routes.SETTINGS) }
+                        onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                        onOpenCalculators = { showCalculatorsSheet = true }
                     )
                 }
 
@@ -258,6 +320,12 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
             viewModel = viewModel,
             onDismiss = { showOnCallTeamSheet = false },
             onOpenAiSettings = { navController.navigate(Routes.SETTINGS) }
+        )
+    }
+
+    if (showCalculatorsSheet) {
+        com.andalushospital.warddoctor.ui.screens.WardCalculatorsSheet(
+            onDismiss = { showCalculatorsSheet = false }
         )
     }
 }

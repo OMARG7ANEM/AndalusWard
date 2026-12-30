@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.andalushospital.warddoctor.data.model.ColorPalettePref
 import com.andalushospital.warddoctor.data.model.HospitalTopology
 import com.andalushospital.warddoctor.data.model.ShiftType
 import com.andalushospital.warddoctor.data.model.ThemeModePref
@@ -29,6 +30,7 @@ data class WardSessionPrefs(
     val shiftDateLabel: String = todayDateLabel(),
     val doctorName: String = "Dr. Ward Doctor",
     val themeMode: ThemeModePref = ThemeModePref.SYSTEM,
+    val colorPalette: ColorPalettePref = ColorPalettePref.DYNAMIC,
     val geminiApiKey: String = "",
     val geminiModel: String = DEFAULT_GEMINI_MODEL,
     val hasSeededDemo: Boolean = false,
@@ -42,8 +44,10 @@ data class WardSessionPrefs(
         get() = geminiApiKey.trim().length > 10
 
     companion object {
-        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
-        const val PRO_GEMINI_MODEL = "gemini-2.5-pro"
+        const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+        const val HELIUM_GEMINI_MODEL = "gemini-helium"
+        const val PRO_GEMINI_MODEL = "gemini-4-hydrogen"
+        const val LITE_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
         fun todayDateLabel(): String =
             SimpleDateFormat("EEE, dd MMM yyyy", Locale.US).format(Date())
@@ -59,6 +63,7 @@ class WardPreferences(private val context: Context) {
         val SHIFT_DATE = stringPreferencesKey("shift_date")
         val DOCTOR_NAME = stringPreferencesKey("doctor_name")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val COLOR_PALETTE = stringPreferencesKey("color_palette")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
         val HAS_SEEDED_DEMO = booleanPreferencesKey("has_seeded_demo")
@@ -79,6 +84,14 @@ class WardPreferences(private val context: Context) {
 
     val sessionFlow: Flow<WardSessionPrefs> = context.wardDataStore.data.map { p ->
         val def = VitalAlertThresholds()
+        val storedModel = p[Keys.GEMINI_MODEL]?.trim().orEmpty()
+        val resolvedModel = when {
+            storedModel.isBlank() ||
+                storedModel == "gemini-2.5-flash" ||
+                storedModel == "gemini-2.5-pro" ||
+                storedModel == "gemini-2.0-flash" -> WardSessionPrefs.DEFAULT_GEMINI_MODEL
+            else -> storedModel
+        }
         WardSessionPrefs(
             hospitalName = p[Keys.HOSPITAL_NAME]?.takeIf { it.isNotBlank() } ?: HospitalTopology.DEFAULT_HOSPITAL_NAME,
             activeFloorNumber = p[Keys.ACTIVE_FLOOR] ?: 5,
@@ -89,8 +102,11 @@ class WardPreferences(private val context: Context) {
             themeMode = runCatching {
                 ThemeModePref.valueOf(p[Keys.THEME_MODE] ?: ThemeModePref.SYSTEM.name)
             }.getOrDefault(ThemeModePref.SYSTEM),
+            colorPalette = runCatching {
+                ColorPalettePref.valueOf(p[Keys.COLOR_PALETTE] ?: ColorPalettePref.DYNAMIC.name)
+            }.getOrDefault(ColorPalettePref.DYNAMIC),
             geminiApiKey = p[Keys.GEMINI_API_KEY] ?: "",
-            geminiModel = p[Keys.GEMINI_MODEL] ?: WardSessionPrefs.DEFAULT_GEMINI_MODEL,
+            geminiModel = resolvedModel,
             hasSeededDemo = p[Keys.HAS_SEEDED_DEMO] ?: false,
             shiftConfirmedOnce = p[Keys.SHIFT_CONFIRMED] ?: false,
             vitalThresholds = VitalAlertThresholds(
@@ -137,6 +153,10 @@ class WardPreferences(private val context: Context) {
 
     suspend fun setThemeMode(mode: ThemeModePref) {
         context.wardDataStore.edit { p -> p[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setColorPalette(palette: ColorPalettePref) {
+        context.wardDataStore.edit { p -> p[Keys.COLOR_PALETTE] = palette.name }
     }
 
     suspend fun setDoctorName(name: String) {

@@ -237,4 +237,80 @@ class WardClinicalEngineTest {
             com.andalushospital.warddoctor.data.model.CareStatus.fromFlexible("طوارئ")
         )
     }
+
+    @Test
+    fun obstetricCalculator_computesGaEddRhNegativeAndArabicDigits() {
+        val refDate = java.time.LocalDate.of(2026, 12, 30)
+        // 15/04/2026 -> 37w + 0d on 2026-12-30; EDD = +280 days = 20 Jan 2027
+        val calcEn = com.andalushospital.warddoctor.domain.ObstetricCalculator.calculate("15/04/2026", refDate)
+        assertNotNull(calcEn)
+        assertEquals(37, calcEn!!.weeks)
+        assertEquals(0, calcEn.days)
+        assertEquals("20 Jan 2027", calcEn.eddFormatted)
+        assertTrue(calcEn.trimesterAndTermLabel.contains("3rd Trimester"))
+
+        // Arabic numerals LMP: ١٥/٠٤/٢٠٢٦
+        val calcAr = com.andalushospital.warddoctor.domain.ObstetricCalculator.calculate("١٥/٠٤/٢٠٢٦", refDate)
+        assertNotNull(calcAr)
+        assertEquals(calcEn.lmpDate, calcAr!!.lmpDate)
+        assertEquals(calcEn.eddDate, calcAr.eddDate)
+
+        // Rh Negative detection (EN & AR)
+        assertTrue(com.andalushospital.warddoctor.domain.ObstetricCalculator.isRhNegative("O-"))
+        assertTrue(com.andalushospital.warddoctor.domain.ObstetricCalculator.isRhNegative("A Rh Negative"))
+        assertTrue(com.andalushospital.warddoctor.domain.ObstetricCalculator.isRhNegative("سالب"))
+        assertFalse(com.andalushospital.warddoctor.domain.ObstetricCalculator.isRhNegative("O+"))
+
+        // Obstetric formula (Gravida, NVD, C/S, Abortion)
+        val formula = com.andalushospital.warddoctor.domain.ObstetricCalculator.formatObstetricFormula(
+            gravida = 3, nvdCount = 1, csCount = 1, abortionCount = 1
+        )
+        assertEquals("G3 P2+1 (1 NVD, 1 C/S)", formula)
+    }
+
+    @Test
+    fun singlePatientWhatsAppUpdate_includesObGynRhNegGaEddAndSymptoms() {
+        val lmpIso = com.andalushospital.warddoctor.domain.ObstetricCalculator.defaultLmpWeeksAgo(38, 2)
+        val obPatient = PatientEntity(
+            id = 55L,
+            floorNumber = 5,
+            roomNumber = 505,
+            fullName = "مريم أشرف حسن",
+            age = 29,
+            gender = com.andalushospital.warddoctor.data.model.Gender.FEMALE,
+            specialty = Specialty.OB_GYN,
+            attendingDoctorName = "Dr. Hanan Mansour",
+            primaryDiagnosis = "G2P1 Prev 1 C/S at 38w+2d",
+            bloodGroupRh = "O-",
+            lmpDateIso = lmpIso,
+            obGravida = 2,
+            obNvdCount = 0,
+            obCsCount = 1,
+            obAbortionCount = 0,
+            obLiquorLeak = true,
+            obAbdominalPain = true,
+            obFetalMovement = "Good"
+        )
+        val vital = VitalSignEntity(
+            patientId = 55L,
+            bpSystolic = 128,
+            bpDiastolic = 82,
+            heartRate = 86,
+            spo2 = 99,
+            gcs = 15
+        )
+        val msg = SbarHandoverGenerator.generateSinglePatientWhatsAppUpdate(
+            floorTitle = "5th Floor",
+            chart = PatientFullChart(patient = obPatient, vitals = listOf(vital))
+        )
+        assertTrue(msg.contains("Room 505"))
+        assertTrue(msg.contains("Rh NEGATIVE (O-)"))
+        assertTrue(msg.contains("Anti-D"))
+        assertTrue(msg.contains("G2 P1+0 (1 C/S)"))
+        assertTrue(msg.contains("GA 38w+2d"))
+        assertTrue(msg.contains("EDD"))
+        assertTrue(msg.contains("Liquor Leak (+)"))
+        assertTrue(msg.contains("Abd Pain/Labor (+)"))
+        assertTrue(msg.contains("Fetal Mvmt: Good"))
+    }
 }

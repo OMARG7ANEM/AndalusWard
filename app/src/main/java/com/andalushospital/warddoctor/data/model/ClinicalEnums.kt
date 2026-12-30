@@ -296,6 +296,12 @@ enum class ThemeModePref(val label: String) {
     DARK("Dark (Night Shift)")
 }
 
+enum class ColorPalettePref(val label: String) {
+    DYNAMIC("Material You"),
+    WARM_ESPRESSO("Warm Pixel"),
+    CLINICAL_TEAL("Clinical Teal")
+}
+
 enum class CustomOptionType(val label: String) {
     SPECIALTY("Specialties / Categories"),
     SHIFT_TYPE("Shift Types"),

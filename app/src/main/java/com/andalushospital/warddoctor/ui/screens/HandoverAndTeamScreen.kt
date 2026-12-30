@@ -4,8 +4,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,60 +15,62 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Badge
-import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Badge
+import androidx.compose.material.icons.rounded.Calculate
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.andalushospital.warddoctor.ui.WardViewModel
+import com.andalushospital.warddoctor.ui.components.ExpressiveTonalIconButton
+import com.andalushospital.warddoctor.ui.components.ExpressiveWorkspaceSheet
 import com.andalushospital.warddoctor.ui.components.SectionHeader
+import com.andalushospital.warddoctor.ui.theme.CardExpressiveShape
 
 /**
- * Start-of-Shift & End-of-Shift Handover Center:
- * - RECEIVE HANDOVER: Scan previous doctor's handwritten paper sheet OR dictate voice note with Gemini AI
- * - GIVE HANDOVER: Auto-generated SBAR report for the entire active floor (Critical/Post-ICU/OR first!),
- *   1-tap Copy for WhatsApp, 1-tap Share, and optional AI Smart Polish!
- * - QUICK TEAM ROSTERS: Jump directly to On-Call Residents (Sign-Under) & On-Call Consultants (Consults)!
+ * Start-of-Shift & End-of-Shift Handover Center (PixelPlayer Material 3 Expressive style):
+ * Features PixelPlayer-inspired 2-column vibrant action tiles (Scan Paper Sheet / Dictate Voice),
+ * On-Call Roster card, Offline Bedside Ward Calculators, and SBAR shift handover exporter!
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HandoverAndTeamScreen(
     viewModel: WardViewModel,
     onOpenAiHub: () -> Unit,
     onOpenResidentsSheet: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenCalculators: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val prefs by viewModel.sessionPrefs.collectAsState()
@@ -80,166 +83,270 @@ fun HandoverAndTeamScreen(
     }
     val displayedHandover = aiState.polishedSbar ?: rawSbar
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("Shift Handover & Team", fontWeight = FontWeight.Bold)
-                        Text(
-                            "${activeFloor.title} • ${prefs.shiftDateLabel} • ${prefs.activeShiftDisplayLabel}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = "Settings")
-                    }
-                }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .statusBarsPadding()
+    ) {
+        // 1. EXPRESSIVE HEADER
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Handover",
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "${activeFloor.title} • ${prefs.shiftDateLabel} • ${prefs.activeShiftDisplayLabel}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            ExpressiveTonalIconButton(
+                icon = Icons.Rounded.Settings,
+                contentDescription = "Settings",
+                onClick = onOpenSettings,
+                circular = true
             )
         }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            // 1. RECEIVE HANDOVER (START OF SHIFT)
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Receive Shift Handover (Start of Shift)",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                    Text(
-                        "Snap a photo of the previous doctor's handwritten handover sheet OR dictate what they handed over in Arabic + English. AI extracts every room's details for your confirmation.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(onClick = onOpenAiHub, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Scan Paper Sheet", maxLines = 1)
-                        }
-                        FilledTonalButton(onClick = onOpenAiHub, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Dictate Voice", maxLines = 1)
-                        }
-                    }
-                }
-            }
 
-            // 2. ON-CALL RESIDENTS & CONSULTANTS ROSTER CARD
-            Card(
-                onClick = onOpenResidentsSheet,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
+        // 2. ROUNDED WORKSPACE SHEET
+        ExpressiveWorkspaceSheet(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                // PixelPlayer-inspired 2-column Expressive Hero Tiles (Receive Handover)
+                Text(
+                    text = "Receive Shift Handover",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
                 Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(Icons.Default.Badge, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(30.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Today's Residents & Consultants Roster", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        Text(
-                            "Sign-under residents + backup specialty consultants for Consult requests (AI photo scan supported)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    ExpressiveFeatureTile(
+                        title = "Scan Paper\nSheet",
+                        subtitle = "Handwritten OCR",
+                        icon = Icons.Rounded.CameraAlt,
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        onClick = onOpenAiHub,
+                        modifier = Modifier.weight(1f)
+                    )
+                    ExpressiveFeatureTile(
+                        title = "Dictate\nVoice Note",
+                        subtitle = "Arabic + English",
+                        icon = Icons.Rounded.Mic,
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        onClick = onOpenAiHub,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
-            }
 
-            // 3. GIVE HANDOVER (END OF SHIFT — SBAR GENERATOR)
-            SectionHeader(
-                title = "Outgoing SBAR Shift Handover (${charts.size} Rooms)",
-                subtitle = "Prioritizes Critical, Post-ICU, Watch & OR/Post-Op patients automatically"
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("Shift Handover", displayedHandover))
-                        viewModel.showMessage("SBAR Handover copied — ready to paste in WhatsApp!")
-                    },
-                    modifier = Modifier.weight(1f)
+                // On-Call Residents & Consultants Roster Card
+                Card(
+                    onClick = onOpenResidentsSheet,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    shape = CardExpressiveShape,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Copy SBAR")
-                }
-                FilledTonalButton(
-                    onClick = {
-                        val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, displayedHandover)
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                Icon(Icons.Rounded.Badge, contentDescription = null, modifier = Modifier.size(24.dp))
+                            }
                         }
-                        context.startActivity(Intent.createChooser(intent, "Share Shift Handover"))
-                    },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Share WhatsApp")
-                }
-            }
-
-            // Optional Gemini AI Polish button
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(
-                    enabled = prefs.hasAiConfigured && !aiState.isLoading,
-                    onClick = { viewModel.polishHandoverWithAi() }
-                ) {
-                    if (aiState.isLoading && aiState.loadingLabel.contains("SBAR", true)) {
-                        CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (prefs.hasAiConfigured) "Polish with Gemini AI" else "Configure AI Key to Polish")
-                }
-                if (aiState.polishedSbar != null) {
-                    TextButton(onClick = { viewModel.clearPolishedSbar() }) {
-                        Text("Use Standard")
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Today's Residents & Consultants", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Sign-under residents & backup specialty consultants (AI photo scan supported)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
-            }
 
-            // SBAR Preview Box
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                // Offline Bedside Clinical Calculators & Emergency Protocols Card
+                Card(
+                    onClick = onOpenCalculators,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    shape = CardExpressiveShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                Icon(Icons.Rounded.Calculate, contentDescription = null, modifier = Modifier.size(24.dp))
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Ward Calculators & 3 AM Protocols", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(
+                                "OB/EDD & Rh Anti-D • IV Drip • MAP • Corrected Ca/Na • CrCl • Blood & K+",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                // Outgoing SBAR Shift Handover
+                SectionHeader(
+                    title = "Outgoing SBAR Handover (${charts.size} Rooms)",
+                    subtitle = "Prioritizes Alerts, Critical, Post-ICU & OR patients automatically"
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("Shift Handover", displayedHandover))
+                            viewModel.showMessage("SBAR Handover copied — ready for WhatsApp!")
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f).height(46.dp)
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Copy SBAR")
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, displayedHandover)
+                            }
+                            context.startActivity(Intent.createChooser(intent, "Share Shift Handover"))
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f).height(46.dp)
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("WhatsApp")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        enabled = prefs.hasAiConfigured && !aiState.isLoading,
+                        onClick = { viewModel.polishHandoverWithAi() },
+                        shape = CircleShape
+                    ) {
+                        if (aiState.isLoading && aiState.loadingLabel.contains("SBAR", true)) {
+                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (prefs.hasAiConfigured) "Polish with Gemini AI" else "Configure AI Key to Polish")
+                    }
+                    if (aiState.polishedSbar != null) {
+                        TextButton(onClick = { viewModel.clearPolishedSbar() }) {
+                            Text("Use Standard")
+                        }
+                    }
+                }
+
+                // SBAR Preview Box
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = CardExpressiveShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 24.dp)
+                ) {
+                    Text(
+                        text = displayedHandover,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * PixelPlayer Genre-Card style expressive feature tile (bold top-left title + subtle watermark icon bottom-right).
+ */
+@Composable
+private fun ExpressiveFeatureTile(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    containerColor: Color,
+    contentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = CardExpressiveShape,
+        color = containerColor,
+        contentColor = contentColor,
+        modifier = modifier.height(126.dp)
+    ) {
+        Box(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor.copy(alpha = 0.22f),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 28.dp)
+                    .size(58.dp)
+                    .align(Alignment.BottomEnd)
+            )
+            Column(
+                modifier = Modifier.align(Alignment.TopStart),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = displayedHandover,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    modifier = Modifier.padding(14.dp)
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = contentColor
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = contentColor.copy(alpha = 0.8f)
                 )
             }
         }

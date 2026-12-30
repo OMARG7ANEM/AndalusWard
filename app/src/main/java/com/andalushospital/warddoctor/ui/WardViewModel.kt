@@ -54,6 +54,7 @@ data class AiUiState(
     val residentScheduleResult: com.andalushospital.warddoctor.ai.AiResidentScheduleResult? = null,
     val lastApplySummary: AiApplySummary? = null,
     val testResult: String? = null,
+    val availableModels: List<String> = emptyList(),
     val polishedSbar: String? = null
 )
 
@@ -208,6 +209,10 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setThemeMode(mode: ThemeModePref) {
         viewModelScope.launch { preferences.setThemeMode(mode) }
+    }
+
+    fun setColorPalette(palette: com.andalushospital.warddoctor.data.model.ColorPalettePref) {
+        viewModelScope.launch { preferences.setColorPalette(palette) }
     }
 
     fun setDoctorName(name: String) {
@@ -431,6 +436,30 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun fetchAvailableGeminiModels(apiKey: String) {
+        viewModelScope.launch {
+            _aiState.value = _aiState.value.copy(
+                isLoading = true,
+                loadingLabel = "Fetching models enabled on your key...",
+                error = null
+            )
+            val result = geminiService.listAvailableModels(apiKey)
+            result.fold(
+                onSuccess = { models ->
+                    _aiState.value = _aiState.value.copy(
+                        isLoading = false,
+                        availableModels = models,
+                        testResult = if (models.isNotEmpty()) "Found ${models.size} Gemini model(s) on your key" else null,
+                        error = if (models.isEmpty()) "No generateContent Gemini models returned." else null
+                    )
+                },
+                onFailure = { e ->
+                    _aiState.value = _aiState.value.copy(isLoading = false, error = e.message ?: "Could not fetch models")
+                }
+            )
+        }
+    }
+
     fun testGeminiConnection(apiKey: String, model: String) {
         viewModelScope.launch {
             _aiState.value = _aiState.value.copy(isLoading = true, loadingLabel = "Testing Gemini API...", error = null, testResult = null)
@@ -440,7 +469,51 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                     _aiState.value = _aiState.value.copy(isLoading = false, testResult = msg, error = null)
                 },
                 onFailure = { e ->
-                    _aiState.value = _aiState.value.copy(isLoading = false, error = e.message ?: "Connection failed", testResult = null)
+                    // If the model returned 404 or is not enabled on this project, auto-discover the best working model on this key!
+                    val errText = e.message.orEmpty()
+                    val shouldAutoDiscover = errText.contains("(404)") ||
+                        errText.contains("not found", ignoreCase = true) ||
+                        errText.contains("deprecated", ignoreCase = true)
+                    if (shouldAutoDiscover) {
+                        val modelsRes = geminiService.listAvailableModels(apiKey)
+                        val discovered = modelsRes.getOrNull().orEmpty()
+                        val preferredOrder = listOf(
+                            "gemini-3.8-flash",
+                            "gemini-helium",
+                            "gemini-3.6-flash",
+                            "gemini-3.5-flash-lite",
+                            "gemini-4-hydrogen"
+                        )
+                        val best = preferredOrder.firstOrNull { it in discovered }
+                            ?: discovered.firstOrNull { "flash" in it && "lite" !in it }
+                            ?: discovered.firstOrNull { "helium" in it }
+                            ?: discovered.firstOrNull { "flash" in it }
+                            ?: discovered.firstOrNull()
+                        if (best != null) {
+                            val retry = geminiService.testConnection(apiKey, best)
+                            retry.fold(
+                                onSuccess = { okMsg ->
+                                    preferences.setGeminiConfig(apiKey, best)
+                                    _aiState.value = _aiState.value.copy(
+                                        isLoading = false,
+                                        availableModels = discovered,
+                                        testResult = "Auto-selected $best • $okMsg",
+                                        error = null
+                                    )
+                                    return@launch
+                                },
+                                onFailure = { /* fall through to show error */ }
+                            )
+                        }
+                        _aiState.value = _aiState.value.copy(
+                            isLoading = false,
+                            availableModels = discovered,
+                            error = e.message ?: "Connection failed",
+                            testResult = null
+                        )
+                    } else {
+                        _aiState.value = _aiState.value.copy(isLoading = false, error = e.message ?: "Connection failed", testResult = null)
+                    }
                 }
             )
         }

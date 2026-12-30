@@ -2,6 +2,9 @@
 
 A fast, offline-first **Material 3 (Jetpack Compose + Room)** Android application engineered for Hospital Ward Doctors (*طبيب الدور*), pre-configured for **Al-Andalus Hospital** and fully customizable for any hospital.
 
+## Direct Download (Android APK)
+- **[Download AndalusWard v1.1.0 APK](https://github.com/OMARG7ANEM/AndalusWard/raw/main/releases/AndalusWard-v1.1.0.apk)** — Complete **Material 3 Expressive UI/UX Overhaul** (Dynamic Material You / Warm Pixel / Clinical Teal themes, dark-mode-native clinical colors, top-bottom symmetrical rounded workspace sheets, zero overlapping FABs) + **Dedicated OB/GYN Clinical Module** (Rh- Anti-D safety alert, LMP → auto GA & EDD calculator, Gravida/NVD/C-S/Abortion, Liquor Leak, PV Bleeding, Abd Pain, Fetal Movement) + **1-Tap Single-Patient WhatsApp SBAR Updates** + **Offline Ward Calculators & 3 AM Protocols** + **Gemini `AQ.` Auth Key (`x-goog-api-key`) & 2026 Models** with **Test & Auto-Match**.
+
 ## Key Clinical Features
 - **Al-Andalus Hospital Default Layout (Fully Customizable)**:
   - **5th Floor** (`501–516`), **6th Floor** (`601–616`), **7th Floor** (`701–716`), **10th Floor** (`1001–1011`).

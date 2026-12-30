@@ -228,15 +228,27 @@ object DemoDataSeeder {
         eventDao.insert(ClinicalEventEntity(patientId = p504, eventType = EventType.PROCEDURE, severity = EventSeverity.INFO, title = "Transferred to OR — URS + DJ Stent", details = "Pre-op checklist 100% completed, prophylactic Ceftriaxone 1g IV given.", createdAt = now - 90 * min))
         taskDao.insert(WardTaskEntity(patientId = p504, floorNumber = 5, roomNumber = 504, title = "Await OR Return & Sheet Post-Op Orders", details = "Check hematuria/Foley output, post-op vitals, and transcribe Drug & Once sheets.", category = TaskCategory.POST_OP_CHECK, isUrgent = true, dueAt = now + 40 * min))
 
-        // Room 505: STABLE — OB/GYN
+        // Room 505: STABLE — OB/GYN (with Rh Negative Anti-D Flag + LMP -> GA & EDD demo!)
         val p505 = patientDao.insert(
             PatientEntity(
                 floorNumber = 5, roomNumber = 505, isDemo = true,
                 fullName = "مريم أشرف حسن", age = 29, gender = Gender.FEMALE, mrn = "AND-50590",
                 specialty = Specialty.OB_GYN,
                 attendingDoctorName = "Dr. Mona El-Gamal", attendingDoctorPhone = "01001234505",
-                primaryDiagnosis = "Post-Cesarean Section Day 1 (Healthy Baby)",
+                primaryDiagnosis = "Post-Cesarean Section Day 1 (Rh- Mother • Check Anti-D)",
                 acuity = AcuityLevel.STABLE, careStatus = CareStatus.POST_OP,
+                bloodGroupRh = "O-",
+                lmpDateIso = com.andalushospital.warddoctor.domain.ObstetricCalculator.defaultLmpWeeksAgo(38, 2),
+                obstetricSummary = "G2 P1+0 (1 C/S)",
+                obGravida = 2,
+                obNvdCount = 0,
+                obCsCount = 1,
+                obAbortionCount = 0,
+                obLiquorLeak = false,
+                obVaginalBleeding = false,
+                obAbdominalPain = false,
+                obFetalMovement = "Good",
+                obNotes = "Delivered healthy baby via LSCS; confirm baby Rh & give Anti-D 300mcg IM within 72h if baby Rh+.",
                 isSurgicalCase = true, procedureName = "Lower Segment Cesarean Section (LSCS)",
                 surgeonName = "Dr. Mona El-Gamal", anesthesiaType = "Spinal Anesthesia",
                 postOpVitalsDone = true, postOpDrugSheetDone = true, postOpOnceSheetDone = true, postOpFluidsPlanDone = true, postOpLabsOrdered = true,

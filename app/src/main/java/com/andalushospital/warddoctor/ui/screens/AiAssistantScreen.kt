@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -27,7 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -51,14 +54,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -83,16 +81,15 @@ import com.andalushospital.warddoctor.ai.ImagePrepHelper
 import com.andalushospital.warddoctor.ai.VoiceRecorderHelper
 import com.andalushospital.warddoctor.ui.WardViewModel
 import com.andalushospital.warddoctor.ui.components.ClinicalPill
+import com.andalushospital.warddoctor.ui.components.ExpressiveConnectedToggleRow
+import com.andalushospital.warddoctor.ui.components.ExpressiveTonalIconButton
+import com.andalushospital.warddoctor.ui.components.ExpressiveWorkspaceSheet
+import com.andalushospital.warddoctor.ui.theme.CardExpressiveShape
 import com.andalushospital.warddoctor.ui.theme.ClinicalPalette
 import kotlinx.coroutines.delay
 
 /**
- * Gemini Multimodal Clinical AI Hub:
- * 1) Bilingual Egyptian Arabic + English Medical Voice Dictation (understands spoken room numbers,
- *    patient names, times/durations, vitals/GCS, Drug Sheet vs Once Sheet, Labs/Rad/Blood/Consults!)
- * 2) Multi-Page Handwritten Paper Handover / Order Sheet Precision Scanner (Camera & Gallery)
- * 3) Paste / Type Clinical Handover Text Parser
- * 4) Mandatory Physician Safety Verification UI ("حياة بني آدمين") before committing ANY data!
+ * Gemini Multimodal Clinical AI Hub (PixelPlayer Material 3 Expressive layout).
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -164,99 +161,108 @@ fun AiAssistantScreen(
         scannedUris.addAll(uris)
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = {
-                        recorder.cancelRecording()
-                        onBack()
-                    }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        // 1. EXPRESSIVE HEADER
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            ExpressiveTonalIconButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Back",
+                onClick = {
+                    recorder.cancelRecording()
+                    onBack()
                 },
-                title = {
-                    Column {
-                        Text("Clinical AI Assistant", fontWeight = FontWeight.Bold)
-                        Text(
-                            if (focusRoomNumber != null) "Focused on Room $focusRoomNumber • ${activeFloor.title}"
-                            else "${activeFloor.title} (${activeFloor.roomRangeLabel}) • Arabic + English",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = onOpenAiSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = "AI Setup")
-                    }
-                }
+                circular = true
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Clinical AI",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = if (focusRoomNumber != null) "Focused on Room $focusRoomNumber • ${activeFloor.title}"
+                    else "${activeFloor.title} (${activeFloor.roomRangeLabel}) • Arabic + English",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            ExpressiveTonalIconButton(
+                icon = Icons.Rounded.Settings,
+                contentDescription = "AI Setup",
+                onClick = onOpenAiSettings,
+                circular = true
             )
         }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Setup Prompt if API Key not added yet
-            if (!prefs.hasAiConfigured) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = ClinicalPalette.watchBg),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = ClinicalPalette.watchFg)
-                            Text("Free Gemini AI Setup Required", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = ClinicalPalette.watchFg)
-                        }
-                        Text(
-                            "Add your free Google AI Studio Gemini API key in Settings to unlock handwritten paper handover OCR and bilingual Arabic/English voice dictation.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ClinicalPalette.watchFg
-                        )
-                        Button(onClick = onOpenAiSettings) {
-                            Text("Open Free AI Setup")
+
+        // Mode switcher on top canvas when not reviewing extraction
+        val extraction = aiState.extractionResult
+        if (extraction == null) {
+            ExpressiveConnectedToggleRow(
+                labels = listOf("Voice", "Paper Scan", "Paste Text"),
+                selectedIndex = activeMode,
+                onSelect = { activeMode = it },
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
+            )
+        }
+
+        // 2. ROUNDED WORKSPACE SHEET
+        ExpressiveWorkspaceSheet(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // Setup Prompt if API Key not added yet
+                if (!prefs.hasAiConfigured) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = ClinicalPalette.watchBg),
+                        shape = CardExpressiveShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = ClinicalPalette.watchFg)
+                                Text("Free Gemini AI Setup Required", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = ClinicalPalette.watchFg)
+                            }
+                            Text(
+                                "Add your free Google AI Studio Gemini API key in Settings to unlock handwritten paper handover OCR and bilingual Arabic/English voice dictation.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ClinicalPalette.watchFg
+                            )
+                            Button(onClick = onOpenAiSettings, shape = CircleShape) {
+                                Text("Open Free AI Setup")
+                            }
                         }
                     }
                 }
-            }
 
-            // If we have an AI Extraction awaiting Physician Verification, display the Verification Screen!
-            val extraction = aiState.extractionResult
-            if (extraction != null) {
-                AiClinicalVerificationPanel(
-                    extraction = extraction,
-                    activeFloorCharts = charts,
-                    onConfirmApply = { verifiedUpdates ->
-                        viewModel.applyVerifiedAiUpdates(verifiedUpdates, extraction.sourceMode)
-                        onBack()
-                    },
-                    onDiscard = { viewModel.clearAiReview() }
-                )
-            } else {
-                // Mode Switcher
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedButton(
-                        selected = activeMode == 0,
-                        onClick = { activeMode = 0 },
-                        shape = SegmentedButtonDefaults.itemShape(0, 3)
-                    ) { Text("Voice") }
-                    SegmentedButton(
-                        selected = activeMode == 1,
-                        onClick = { activeMode = 1 },
-                        shape = SegmentedButtonDefaults.itemShape(1, 3)
-                    ) { Text("Paper Scan") }
-                    SegmentedButton(
-                        selected = activeMode == 2,
-                        onClick = { activeMode = 2 },
-                        shape = SegmentedButtonDefaults.itemShape(2, 3)
-                    ) { Text("Paste Text") }
-                }
+                // If we have an AI Extraction awaiting Physician Verification, display the Verification Screen!
+                if (extraction != null) {
+                    AiClinicalVerificationPanel(
+                        extraction = extraction,
+                        activeFloorCharts = charts,
+                        onConfirmApply = { verifiedUpdates ->
+                            viewModel.applyVerifiedAiUpdates(verifiedUpdates, extraction.sourceMode)
+                            onBack()
+                        },
+                        onDiscard = { viewModel.clearAiReview() }
+                    )
+                } else {
 
                 // Loading Card
                 if (aiState.isLoading) {
@@ -553,6 +559,7 @@ fun AiAssistantScreen(
                     }
                 }
             }
+        }
         }
     }
 }
