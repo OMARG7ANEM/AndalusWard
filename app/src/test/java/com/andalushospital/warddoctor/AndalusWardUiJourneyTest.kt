@@ -168,35 +168,135 @@ class AndalusWardUiJourneyTest {
         composeRule.onNodeWithText("تم").performClick()
         composeRule.waitForIdle()
 
-        // 5. Ward Radar / To-Do (Arabic)
+        // 5. Ward Radar / To-Do (Arabic — Tasks + Paper Checkboxes!)
         composeRule.onNode(navTabMatcher("المهام")).performClick()
         composeRule.waitForIdle()
         assertTrue(composeRule.onAllNodesWithText("رادار الدور").fetchSemanticsNodes().isNotEmpty())
         captureScreen("ar_09_ward_radar_dark")
+        composeRule.onNode(hasText("الورق (", substring = true)).performClick()
+        composeRule.waitForIdle()
+        captureScreen("ar_09b_ward_radar_paper_dark")
 
-        // 6. Handover & Calculators (Arabic)
+        // 6. Handover & Calculators (Arabic — verify Paper Scan deep-link!)
         composeRule.onNode(navTabMatcher("التسليم")).performClick()
         composeRule.waitForIdle()
         assertTrue(composeRule.onAllNodesWithText("استلام تسليم الشيفت").fetchSemanticsNodes().isNotEmpty())
         captureScreen("ar_10_handover_dark")
+        composeRule.onNode(hasText("تصوير\nورق التسليم", substring = false)).performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("تصوير صفحة").fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_12_ai_paper_scan_dark")
 
-        // 7. Settings (Arabic — Language toggle at top + AI Setup!)
+        // Preview Expandable Model Thinking + Auto-Failover Trace on Clinical AI Hub & verify click-to-expand!
+        vm.previewAiThinkingStateForTest(
+            com.andalushospital.warddoctor.ui.AiUiState(
+                isLoading = false,
+                activeProvider = com.andalushospital.warddoctor.ai.AiProvider.GROQ,
+                lastUsedProvider = com.andalushospital.warddoctor.ai.AiProvider.GROQ,
+                activeModelLabel = "meta-llama/llama-4-scout-17b-16e-instruct",
+                lastUsedModel = "meta-llama/llama-4-scout-17b-16e-instruct",
+                lastDurationSec = 1.8,
+                outputChars = 342,
+                stepLog = listOf(
+                    "📷 تحضير 1 صورة بوضوح عالٍ",
+                    "🔌 الاتصال بـ Gemini (gemini-flash-latest)",
+                    "⚠ تعذر Gemini (ضغط عالٍ على السيرفر 503) ← تحويل تلقائي إلى Groq",
+                    "✓ اكتمل بنجاح عبر Groq (llama-4-scout-17b-16e-instruct) خلال 1.8 ث"
+                ),
+                thinkingText = "Detected Al-Andalus Doctor's Order Sheet (Room 615).\n• Patient: أحمد محمود (38Y)\n• Drugs: Lasix 40mg IV ONCE, Ceftriaxone 1g IV q12h\n• Orders: Troponin I + ECG STAT"
+            )
+        )
+        composeRule.waitForIdle()
+        composeRule.onNode(hasText("التفكير", substring = false)).performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("تفكير الموديل المباشر", substring = true).fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_12b_ai_thinking_dark")
+
+        // Preview Ultra-Organized Confirmation Box (All patient details: Doctor, Vitals, OB/Rh, Meds, Orders, Approve/Reject!)
+        vm.previewAiThinkingStateForTest(
+            com.andalushospital.warddoctor.ui.AiUiState(
+                isLoading = false,
+                activeProvider = com.andalushospital.warddoctor.ai.AiProvider.GROQ,
+                lastUsedProvider = com.andalushospital.warddoctor.ai.AiProvider.GROQ,
+                lastUsedModel = "meta-llama/llama-4-scout-17b-16e-instruct",
+                lastDurationSec = 1.6,
+                extractionResult = com.andalushospital.warddoctor.ai.AiExtractionResult(
+                    sourceMode = "PAPER_SCAN",
+                    transcriptOrOcrSummary = "ورقة دخول غرفة 615 — أ.د/ كريم نصار — ضغط 130/85 — فصيلة O-",
+                    roomUpdates = listOf(
+                        com.andalushospital.warddoctor.ai.AiRoomUpdate(
+                            roomNumber = 615,
+                            patientName = "مريم حسن السيد",
+                            age = 29,
+                            gender = "FEMALE",
+                            mrn = "MRN-88412",
+                            specialty = "OB_GYN",
+                            attendingDoctor = "Prof. Dr. Karim Nassar",
+                            residentDoctor = "Dr. Salma Ahmed",
+                            diagnosis = "38w PG + PROM — Scheduled C/S",
+                            careStatus = "PRE_OP",
+                            acuity = "WATCH",
+                            allergies = "Sulfa",
+                            isNpo = true,
+                            bloodGroupRh = "O-",
+                            lmpDateIso = "2026-04-08",
+                            obGravida = 2,
+                            obCsCount = 1,
+                            obLiquorLeak = true,
+                            obFetalMovement = "Good",
+                            procedureName = "Lower Segment C/S",
+                            anesthesiaType = "Spinal",
+                            vitals = com.andalushospital.warddoctor.ai.AiVitalDraft(
+                                bpSystolic = 130,
+                                bpDiastolic = 85,
+                                heartRate = 92,
+                                spo2 = 98,
+                                temperature = 37.1f,
+                                gcs = 15,
+                                recordedTime = "14:00"
+                            ),
+                            medications = listOf(
+                                com.andalushospital.warddoctor.ai.AiMedicationDraft(
+                                    sheetType = "ONCE_SHEET",
+                                    drugName = "Cefotaxime",
+                                    dose = "1g",
+                                    route = "IV",
+                                    frequency = "ONCE"
+                                )
+                            ),
+                            orders = listOf(
+                                com.andalushospital.warddoctor.ai.AiOrderDraft(
+                                    category = "BLOOD",
+                                    title = "Reserve 1 Unit PRBCs O-",
+                                    urgency = "URGENT"
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        )
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("بوكس التأكيد قبل الحفظ", substring = true).fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_12c_ai_confirm_box_dark")
+
+        vm.previewAiThinkingStateForTest(com.andalushospital.warddoctor.ui.AiUiState())
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.waitForIdle()
+
+        // 7. Settings (Arabic — Language toggle at top + Multi-Provider Free AI Setup!)
         composeRule.onNodeWithContentDescription("Settings").performClick()
         composeRule.waitForIdle()
         assertTrue(composeRule.onAllNodesWithText("App Language • لغة التطبيق", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Groq", substring = true).fetchSemanticsNodes().isNotEmpty())
         captureScreen("ar_11_settings_dark")
 
-        // 8. Open Clinical AI Paper Scan tab from Floor Board (Arabic)
+        // 8. Back to Floor Board -> On-Call Team Sheet (Arabic)
         composeRule.onNodeWithContentDescription("Back").performClick()
         composeRule.waitForIdle()
         composeRule.onNode(navTabMatcher("الدور")).performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("صوت / مسح بالـAI").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("مسح الورق").performClick()
-        composeRule.waitForIdle()
-        captureScreen("ar_12_ai_paper_scan_dark")
-        composeRule.onNodeWithContentDescription("Back").performClick()
         composeRule.waitForIdle()
 
         // 9. Open On-Call Team Sheet (Arabic)
@@ -207,7 +307,7 @@ class AndalusWardUiJourneyTest {
         composeRule.onNodeWithText("تم").performClick()
         composeRule.waitForIdle()
 
-        // 11. Open Admit Patient Dialog (Arabic)
+        // 10. Open Admit Patient Dialog (Arabic)
         composeRule.onNodeWithContentDescription("Admit Patient").performClick()
         composeRule.waitForIdle()
         assertTrue(composeRule.onAllNodesWithText("دخول مريض", substring = true).fetchSemanticsNodes().isNotEmpty())
@@ -215,7 +315,7 @@ class AndalusWardUiJourneyTest {
         composeRule.onNodeWithText("إلغاء").performClick()
         composeRule.waitForIdle()
 
-        // 12. Open Quick Vitals Dialog from Vitals Round (Arabic)
+        // 11. Open Quick Vitals Dialog from Vitals Round (Arabic)
         composeRule.onNode(navTabMatcher("العلامات")).performClick()
         composeRule.waitForIdle()
         composeRule.onAllNodesWithText("تسجيل العلامات")[0].performClick()
@@ -238,7 +338,7 @@ class AndalusWardUiJourneyTest {
         assertTrue(composeRule.onAllNodesWithText("AI Voice / Scan").fetchSemanticsNodes().isNotEmpty())
         captureScreen("en_01_floor_board_light")
 
-        // Verify Room 505 OB/GYN Chart in English 4-tab layout
+        // Verify Room 505 OB/GYN Chart in English 4-tab layout (ZERO clipping!)
         composeRule.onNodeWithContentDescription("Switch List / Room Map").performClick()
         composeRule.waitForIdle()
         composeRule.onNode(hasText("505", substring = false)).performClick()
@@ -246,7 +346,7 @@ class AndalusWardUiJourneyTest {
             composeRule.onAllNodesWithText("Patient To-Do List", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.waitForIdle()
-        composeRule.onNode(hasText("Chart / OR", substring = true)).performClick()
+        composeRule.onNode(hasText("Chart/OR", substring = true)).performClick()
         composeRule.waitForIdle()
         assertTrue(composeRule.onAllNodesWithText("OB / GYN", substring = true).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeRule.onAllNodesWithText("Rh NEGATIVE", substring = true).fetchSemanticsNodes().isNotEmpty())

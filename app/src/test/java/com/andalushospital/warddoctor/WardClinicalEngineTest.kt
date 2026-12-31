@@ -316,13 +316,12 @@ class WardClinicalEngineTest {
 
     @Test
     fun geminiService_picksFastFlashFallbackOverHeavyModels() {
-        val discovered = listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite")
+        val discovered = listOf("gemini-4-hydrogen", "gemini-flash-latest", "gemini-flash-lite-latest", "gemini-3.8-flash")
         val fallback = GeminiClinicalService.pickFastFallbackModel(discovered, "gemini-4-hydrogen")
-        assertEquals("gemini-3.8-flash", fallback)
+        assertEquals("gemini-flash-lite-latest", fallback)
 
-        val fallbackWhenPrimaryFlash = GeminiClinicalService.pickFastFallbackModel(discovered, "gemini-3.8-flash")
-        assertNotNull(fallbackWhenPrimaryFlash)
-        assertTrue(fallbackWhenPrimaryFlash != "gemini-3.8-flash")
+        val fallbackWhenPrimaryLite = GeminiClinicalService.pickFastFallbackModel(discovered, "gemini-flash-lite-latest")
+        assertEquals("gemini-flash-latest", fallbackWhenPrimaryLite)
     }
 
     @Test
@@ -434,5 +433,208 @@ class WardClinicalEngineTest {
         assertEquals(30, u.tasks.first().dueInMinutes)
         assertEquals(true, u.tasks.first().isUrgent)
     }
+
+    @Test
+    fun streamThoughtAccumulator_separatesSplitThinkTagsAndReasoningFields() {
+        val deltas = mutableListOf<String>()
+        var lastOutChars = 0
+        val acc = com.andalushospital.warddoctor.ai.StreamThoughtAccumulator(
+            onThinkingDelta = { deltas.add(it) },
+            onOutputChars = { lastOutChars = it }
+        )
+        // Simulate SSE chunks splitting <think> and </think> across chunk boundaries!
+        acc.appendContent("<thi")
+        acc.appendContent("nk>Checking Room 615 ")
+        acc.appendContent("BP 140/90</th")
+        acc.appendContent("ink>{\"roomNumber\":615}")
+        acc.appendReasoning(" + verified dose")
+        acc.finish()
+
+        assertEquals("Checking Room 615 BP 140/90 + verified dose", acc.thinkingText)
+        assertEquals("{\"roomNumber\":615}", acc.outputText)
+        assertTrue(deltas.isNotEmpty())
+        assertTrue(lastOutChars > 0)
+    }
+
+    @Test
+    fun openAiAndGeminiSseParsers_extractLiveThoughtTokensSeparatelyFromJson() {
+        val gemini = GeminiClinicalService()
+        val thoughts = StringBuilder()
+        val out = StringBuilder()
+        val line1 = """data: {"candidates":[{"content":{"parts":[{"text":"Reading room 501...","thought":true}]}}]}"""
+        val line2 = """data: {"candidates":[{"content":{"parts":[{"text":"{\"ok\":true}","thought":false}]}}]}"""
+        gemini.parseGeminiSseLine(line1, thoughts, out, null, null)
+        gemini.parseGeminiSseLine(line2, thoughts, out, null, null)
+        assertEquals("Reading room 501...", thoughts.toString())
+        assertEquals("{\"ok\":true}", out.toString())
+
+        val openAi = com.andalushospital.warddoctor.ai.OpenAiCompatibleAiService()
+        val acc = com.andalushospital.warddoctor.ai.StreamThoughtAccumulator()
+        openAi.parseSseDataLine("""data: {"choices":[{"delta":{"reasoning_content":"Verifying Lasix dose"}}]}""", acc)
+        openAi.parseSseDataLine("""data: {"choices":[{"delta":{"content":"{\"room\":501}"}}]}""", acc)
+        acc.finish()
+        assertEquals("Verifying Lasix dose", acc.thinkingText)
+        assertEquals("{\"room\":501}", acc.outputText)
+    }
+
+    @Test
+    fun geminiFastCandidateChain_prioritizesFastFlashAliasesAheadOfSlowModels() {
+        val userKeyModels = listOf(
+            "gemini-pro-latest",
+            "gemini-flash-latest",
+            "gemini-flash-lite-latest",
+            "gemini-4-helium",
+            "gemini-4-neon",
+            "gemini-4-carbon"
+        )
+        val chain = GeminiClinicalService.buildFastCandidateChain("gemini-3.8-flash", userKeyModels, maxCandidates = 4)
+        assertEquals("gemini-3.8-flash", chain[0])
+        assertEquals("gemini-flash-lite-latest", chain[1])
+        assertEquals("gemini-flash-latest", chain[2])
+        assertEquals("gemini-4-neon", chain[3])
+    }
+
+    @Test
+    fun clinicalAiRouter_failsOverAutomaticallyFromGemini503ToGroq() = kotlinx.coroutines.runBlocking {
+        val router = com.andalushospital.warddoctor.ai.ClinicalAiRouter()
+        val chain = listOf(
+            com.andalushospital.warddoctor.ai.ProviderSlotConfig(
+                provider = com.andalushospital.warddoctor.ai.AiProvider.GEMINI,
+                apiKey = "AIzaSyTestKey12345678",
+                model = "gemini-flash-latest"
+            ),
+            com.andalushospital.warddoctor.ai.ProviderSlotConfig(
+                provider = com.andalushospital.warddoctor.ai.AiProvider.GROQ,
+                apiKey = "gsk_TestKey1234567890",
+                model = "meta-llama/llama-4-scout-17b-16e-instruct"
+            )
+        )
+        val stepLogs = mutableListOf<String>()
+        val thoughtBuf = StringBuilder()
+
+        val outcome = router.runFailoverChain(
+            chain = chain,
+            initialLog = "📄 تجهيز ورقة الدخول...",
+            onProgress = { p ->
+                p.stepLogEntry?.let { stepLogs.add(it) }
+                p.thinkingDelta?.let { thoughtBuf.append(it) }
+            }
+        ) { slot, emitStep, emitThinking, emitChars ->
+            if (slot.provider == com.andalushospital.warddoctor.ai.AiProvider.GEMINI) {
+                throw IllegalStateException("Gemini API Error (503): This model is currently experiencing high demand.")
+            }
+            emitStep("قراءة ورقة الدخول عبر Groq Vision...")
+            emitThinking("Detected Room 615, BP 140/90, Lasix 40mg IV")
+            emitChars(128)
+            Triple("PARSED_OK", "Detected Room 615", slot.effectiveModel)
+        }
+
+        assertTrue(outcome.isSuccess)
+        val data = outcome.getOrThrow()
+        assertEquals(com.andalushospital.warddoctor.ai.AiProvider.GROQ, data.usedProvider)
+        assertEquals("PARSED_OK", data.data)
+        assertTrue(stepLogs.any { it.contains("تحويل تلقائي إلى Groq") })
+        assertTrue(thoughtBuf.toString().contains("Room 615"))
+    }
+
+    @Test
+    fun clinicalJsonParser_extractsEveryPatientDetailIncludingDoctorVitalsObGynAndSurgery() {
+        val service = GeminiClinicalService()
+        val fullJson = """
+            {
+              "sourceMode": "PAPER_SCAN",
+              "transcriptOrOcrSummary": "ورقة دخول كاملة غرفة 615 حالة أ.د/ كريم نصار",
+              "roomUpdates": [
+                {
+                  "roomNumber": "٦١٥",
+                  "patientName": "مريم حسن السيد",
+                  "age": "29Y",
+                  "gender": "FEMALE",
+                  "mrn": "MRN-88412",
+                  "specialty": "OB_GYN",
+                  "attendingDoctor": "Prof. Dr. Karim Nassar",
+                  "attendingDoctorPhone": "01012345678",
+                  "residentDoctor": "Dr. Salma Ahmed",
+                  "diagnosis": "38w PG + PROM — Scheduled C/S",
+                  "careStatus": "PRE_OP",
+                  "acuity": "WATCH",
+                  "allergies": "Sulfa",
+                  "isNpo": "true",
+                  "isOnAnticoagulant": "false",
+                  "bloodGroupRh": "O-",
+                  "lmpDateIso": "08/04/2026",
+                  "obGravida": "2",
+                  "obNvdCount": "0",
+                  "obCsCount": "1",
+                  "obAbortionCount": "0",
+                  "obLiquorLeak": "true",
+                  "obFetalMovement": "Good",
+                  "chiefComplaint": "Leaking liquor since 4 hours",
+                  "ivAccess": "18G R forearm",
+                  "foleyCatheter": "Foley 16Fr inserted",
+                  "isSurgicalCase": "true",
+                  "procedureName": "Lower Segment C/S",
+                  "surgeonName": "Prof. Dr. Karim Nassar",
+                  "anesthesiaType": "Spinal",
+                  "admissionSheetWritten": "true",
+                  "vitals": {
+                    "bpSystolic": "125",
+                    "bpDiastolic": "80",
+                    "heartRate": "92",
+                    "spo2": "98%",
+                    "temperature": "٣٧٫١",
+                    "rbs": "105",
+                    "gcs": "15",
+                    "recordedTime": "14:00"
+                  },
+                  "vitalsList": [
+                    {
+                      "bpSystolic": 130,
+                      "bpDiastolic": 82,
+                      "heartRate": 96,
+                      "recordedTime": "16:00"
+                    }
+                  ],
+                  "medications": [
+                    { "sheetType": "ONCE_SHEET", "drugName": "Cefotaxime", "dose": "1g", "route": "IV", "frequency": "ONCE" }
+                  ],
+                  "orders": [
+                    { "category": "BLOOD", "title": "Reserve 1 Unit PRBCs O-", "urgency": "URGENT" }
+                  ],
+                  "tasks": [
+                    { "title": "Give Anti-D post-delivery", "isUrgent": "true", "dueInMinutes": "60" }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = service.parseExtractionJson(fullJson, "PAPER_SCAN")
+        assertEquals(1, parsed.roomUpdates.size)
+        val u = parsed.roomUpdates.first()
+        assertEquals(615, u.roomNumber)
+        assertEquals("مريم حسن السيد", u.patientName)
+        assertEquals("MRN-88412", u.mrn)
+        assertEquals("Prof. Dr. Karim Nassar", u.attendingDoctor)
+        assertEquals("01012345678", u.attendingDoctorPhone)
+        assertEquals("Dr. Salma Ahmed", u.residentDoctor)
+        assertEquals("O-", u.bloodGroupRh)
+        assertEquals(2, u.obGravida)
+        assertEquals(1, u.obCsCount)
+        assertEquals(true, u.obLiquorLeak)
+        assertEquals("18G R forearm", u.ivAccess)
+        assertEquals("Lower Segment C/S", u.procedureName)
+        assertEquals("Spinal", u.anesthesiaType)
+        assertEquals(true, u.admissionSheetWritten)
+        assertEquals(2, u.allVitals().size)
+        assertEquals(125, u.allVitals()[0].bpSystolic)
+        assertEquals(130, u.allVitals()[1].bpSystolic)
+        assertTrue(u.hasIdentityOrStatusData)
+        assertTrue(u.hasObGynOrBloodData)
+        assertTrue(u.hasHistoryExamOrLinesData)
+        assertTrue(u.hasSurgicalOrData)
+        assertTrue(u.hasPaperFlagsData)
+    }
 }
+
+
 

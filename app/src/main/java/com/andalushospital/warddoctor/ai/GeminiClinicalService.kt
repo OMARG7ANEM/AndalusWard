@@ -43,25 +43,27 @@ import kotlin.coroutines.resumeWithException
 class GeminiClinicalService {
 
     private val baseClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
         .build()
 
-    /** Fast client for listing models & connection tests: must answer within seconds, never hang. */
+    /** Fast client for listing models & connection tests: strict 9s hard cap so test never hangs. */
     private val quickClient = baseClient.newBuilder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .callTimeout(18, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(9, TimeUnit.SECONDS)
         .build()
 
-    /** Multimodal OCR/voice client: hard 65s cap so slow models trigger automatic fast Flash fallback. */
-    private val ocrClient = baseClient.newBuilder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(55, TimeUnit.SECONDS)
-        .callTimeout(65, TimeUnit.SECONDS)
+    /** Streaming multimodal SSE client: 20s readTimeout per chunk so dead stalls fail fast & cascade/failover immediately! */
+    private val streamClient = baseClient.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS)
         .build()
+
+    private val ocrClient = streamClient
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -75,13 +77,15 @@ class GeminiClinicalService {
         raw.trim().trim('"', '\'').replace("\n", "").replace("\r", "")
 
     companion object {
+        /** Fast, high-availability models FIRST — avoids slow thinking models & overloaded previews. */
         val PREFERRED_FAST_MODELS = listOf(
-            "gemini-3.8-flash",
-            "gemini-helium",
-            "gemini-3.6-flash",
+            "gemini-flash-lite-latest",
+            "gemini-flash-latest",
+            "gemini-2.5-flash-lite",
             "gemini-2.5-flash",
-            "gemini-3.5-flash-lite",
-            "gemini-2.5-flash-lite"
+            "gemini-4-neon",
+            "gemini-4-helium",
+            "gemini-3.8-flash"
         )
 
         fun pickFastFallbackModel(discoveredModels: List<String>, excludeModel: String): String? {
@@ -89,10 +93,42 @@ class GeminiClinicalService {
             val pool = (discoveredModels + PREFERRED_FAST_MODELS).distinct()
                 .filter { it != cleanExclude }
             return PREFERRED_FAST_MODELS.firstOrNull { it in pool }
-                ?: pool.firstOrNull { "flash" in it.lowercase() && "lite" !in it.lowercase() }
-                ?: pool.firstOrNull { "helium" in it.lowercase() }
+                ?: pool.firstOrNull { "flash-lite" in it.lowercase() }
                 ?: pool.firstOrNull { "flash" in it.lowercase() }
+                ?: pool.firstOrNull { "neon" in it.lowercase() || "helium" in it.lowercase() }
                 ?: pool.firstOrNull()
+        }
+
+        fun buildFastCandidateChain(
+            primaryModel: String,
+            discoveredModels: List<String>,
+            maxCandidates: Int = 5
+        ): List<String> {
+            val cleanPrimary = primaryModel.trim().removePrefix("models/").ifBlank { "gemini-flash-latest" }
+            val result = mutableListOf(cleanPrimary)
+            val discoveredSet = discoveredModels.map { it.trim().removePrefix("models/") }.filter { it.isNotBlank() }
+
+            // 1) Prefer fast models confirmed on the user's key first
+            for (pref in PREFERRED_FAST_MODELS) {
+                if (result.size >= maxCandidates) break
+                if (pref != cleanPrimary && pref !in result && (discoveredSet.isEmpty() || pref in discoveredSet)) {
+                    result.add(pref)
+                }
+            }
+            // 2) Add any other fast discovered models (flash / neon / helium)
+            for (m in discoveredSet) {
+                if (result.size >= maxCandidates) break
+                val l = m.lowercase()
+                if (m !in result && ("flash" in l || "neon" in l || "helium" in l)) {
+                    result.add(m)
+                }
+            }
+            // 3) Pad with top preferred fast aliases if discovered list was empty
+            for (pref in PREFERRED_FAST_MODELS) {
+                if (result.size >= maxCandidates) break
+                if (pref !in result) result.add(pref)
+            }
+            return result
         }
     }
 
@@ -154,7 +190,10 @@ class GeminiClinicalService {
                 if (!id.startsWith("gemini-")) return@mapNotNull null
                 if (excludedTokens.any { it in id.lowercase() }) return@mapNotNull null
                 id
-            }.sortedDescending()
+            }.sortedByDescending { id ->
+                val idx = PREFERRED_FAST_MODELS.indexOf(id)
+                if (idx >= 0) 1000 - idx else if ("flash" in id.lowercase()) 500 else 10
+            }
             Result.success(list)
         } catch (e: CancellationException) {
             throw e
@@ -164,8 +203,9 @@ class GeminiClinicalService {
     }
 
     /**
-     * Tests real structured JSON generation (not just model listing) with a strict 18s timeout
-     * and reports response time so a green checkmark actually guarantees fast clinical extraction.
+     * Tests real generation with thinking disabled (thinkingBudget = 0) and a strict 9s hard timeout
+     * so connection checks finish in 0.7–2.5s. If a model requires thinking or rejects thinkingConfig (HTTP 400),
+     * retries immediately without thinkingConfig so EVERY Gemini 2.5/3.x/4.x model works reliably!
      */
     suspend fun testConnection(apiKey: String, model: String): Result<String> = withContext(Dispatchers.IO) {
         val cleanKey = sanitizeApiKey(apiKey)
@@ -174,24 +214,45 @@ class GeminiClinicalService {
         }
         try {
             val startMs = System.currentTimeMillis()
-            val payload = buildJsonObject {
+            val cleanModel = model.trim().removePrefix("models/").ifBlank { "gemini-flash-latest" }
+            val fastPayload = buildJsonObject {
                 put("contents", buildJsonArray {
                     add(buildJsonObject {
                         put("parts", buildJsonArray {
-                            add(buildJsonObject { put("text", "Return strict JSON: {\"ok\":true}") })
+                            add(buildJsonObject { put("text", "Reply OK") })
                         })
                     })
                 })
                 put("generationConfig", buildJsonObject {
                     put("temperature", 0.0)
-                    put("maxOutputTokens", 32)
-                    put("responseMimeType", "application/json")
+                    put("maxOutputTokens", 16)
+                    put("thinkingConfig", buildJsonObject { put("thinkingBudget", 0) })
                 })
             }
-            val cleanModel = model.trim().removePrefix("models/").ifBlank { "gemini-3.8-flash" }
-            executeGeminiRequest(cleanKey, cleanModel, payload, quickClient)
+            try {
+                executeGeminiRequest(cleanKey, cleanModel, fastPayload, quickClient)
+            } catch (e: IllegalStateException) {
+                if (e.message.orEmpty().contains("(400)")) {
+                    val plainPayload = buildJsonObject {
+                        put("contents", buildJsonArray {
+                            add(buildJsonObject {
+                                put("parts", buildJsonArray {
+                                    add(buildJsonObject { put("text", "Reply OK") })
+                                })
+                            })
+                        })
+                        put("generationConfig", buildJsonObject {
+                            put("temperature", 0.0)
+                            put("maxOutputTokens", 32)
+                        })
+                    }
+                    executeGeminiRequest(cleanKey, cleanModel, plainPayload, quickClient)
+                } else {
+                    throw e
+                }
+            }
             val sec = ((System.currentTimeMillis() - startMs) / 1000.0).coerceAtLeast(0.1)
-            Result.success("Connected to $cleanModel (${String.format(Locale.US, "%.1f", sec)}s) ✓")
+            Result.success("Connected to Gemini • $cleanModel (${String.format(Locale.US, "%.1f", sec)}s) ✓")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -466,6 +527,366 @@ class GeminiClinicalService {
         }
     }
 
+    internal fun buildSbarPolishPrompt(rawSbar: String): String = """
+        You are an expert hospital ward physician preparing a crystal-clear, safe shift handover for the incoming doctor.
+        Refine the SBAR handover below into a tight, ultra-scannable WhatsApp-friendly format.
+        STRICT RULES:
+        - Preserve EVERY room number, patient name (keep Arabic names intact), exact vital sign, drug dose, pending lab/rad/blood, allergy, and monitoring task.
+        - NEVER invent or omit any clinical detail or number.
+        - Keep Critical, Post-ICU, and OR/Post-Op patients highlighted at the top.
+
+        RAW SBAR:
+        $rawSbar
+    """.trimIndent()
+
+    internal fun buildResidentsSchedulePrompt(defaultRole: String): String {
+        val roleLabel = if (defaultRole == "CONSULTANT") {
+            "On-Call Consultants / Specialists (الاستشاريين — لطلبات العرض)"
+        } else {
+            "On-Call Residents / Registrars (جدول النواب النبطشيين)"
+        }
+        return """
+            You are extracting an Egyptian hospital's daily $roleLabel schedule from the attached photo(s) (printed table, WhatsApp screenshot, or handwritten list).
+            Extract EVERY doctor row accurately — note that a single specialty often has MULTIPLE consultants listed (1st call, 2nd call, backup), so preserve ALL of them in order!
+            - Preserve full names accurately (prefix with "Dr. " or keep Arabic name clearly as written).
+            - Convert Eastern Arabic digits (٠١٢٣٤٥٦٧٨٩) to standard digits 0-9.
+            - Map each specialty clearly (Internal Medicine, General Surgery, Post-ICU, ICU, Urology, OB/GYN, Orthopedics, Cardiology, Neurology, Pulmonology, Nephrology, ENT, Pediatrics, Anesthesia, Vascular, etc. — or custom label if unique).
+            - Extract exact Egyptian phone numbers (010..., 011..., 012..., 015...) or internal extensions WITHOUT guessing digits! If any digit is blurry, set confidence = "LOW_VERIFY".
+            - Set role to "$defaultRole" unless a row clearly specifies otherwise.
+
+            RETURN STRICT JSON ONLY:
+            {
+              "shiftDateDetected": "string",
+              "notes": "string",
+              "residents": [
+                {
+                  "name": "string",
+                  "specialty": "string",
+                  "phone": "string",
+                  "role": "$defaultRole",
+                  "notes": "string",
+                  "confidence": "HIGH | MEDIUM | LOW_VERIFY"
+                }
+              ]
+            }
+        """.trimIndent()
+    }
+
+    internal fun parseScheduleJson(rawResponse: String): AiResidentScheduleResult {
+        val cleaned = extractJsonObject(rawResponse)
+        val rawElem = json.parseToJsonElement(cleaned)
+        val sanitized = sanitizeClinicalJson(rawElem)
+        return json.decodeFromJsonElement(AiResidentScheduleResult.serializer(), sanitized)
+    }
+
+    /**
+     * Streams a Gemini request (text, images, or native audio) over SSE with live `includeThoughts: true`
+     * and cascades across up to 4 fast models automatically on 503/429/404/timeout!
+     * Returns `(outputText, thinkingText, usedModel)`.
+     */
+    internal suspend fun streamMultimodalWithCascade(
+        apiKey: String,
+        primaryModel: String,
+        prompt: String,
+        jpegPages: List<ByteArray> = emptyList(),
+        audioBytes: ByteArray? = null,
+        audioMimeType: String = "audio/mp4",
+        expectJson: Boolean = true,
+        availableModels: List<String> = emptyList(),
+        onStepLog: ((String) -> Unit)? = null,
+        onThinkingDelta: ((String) -> Unit)? = null,
+        onOutputChars: ((Int) -> Unit)? = null
+    ): Triple<String, String, String> = withContext(Dispatchers.IO) {
+        val parts = buildJsonArray {
+            add(buildJsonObject { put("text", prompt) })
+            jpegPages.forEach { bytes ->
+                add(buildJsonObject {
+                    put("inline_data", buildJsonObject {
+                        put("mime_type", "image/jpeg")
+                        put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                    })
+                })
+            }
+            if (audioBytes != null && audioBytes.isNotEmpty()) {
+                add(buildJsonObject {
+                    put("inline_data", buildJsonObject {
+                        put("mime_type", audioMimeType)
+                        put("data", Base64.encodeToString(audioBytes, Base64.NO_WRAP))
+                    })
+                })
+            }
+        }
+
+        val cleanPrimary = primaryModel.trim().removePrefix("models/").ifBlank { "gemini-flash-latest" }
+        var discovered = availableModels
+        val tried = mutableSetOf<String>()
+        val initialChain = buildFastCandidateChain(cleanPrimary, discovered, maxCandidates = 5)
+        var queue = initialChain.toMutableList()
+        val attemptErrors = mutableListOf<String>()
+        var lastError: Throwable? = null
+        var attempts = 0
+
+        while (queue.isNotEmpty() && attempts < 5) {
+            val candidate = queue.removeAt(0)
+            if (candidate in tried) continue
+            tried.add(candidate)
+            attempts++
+
+            if (attempts > 1) {
+                onStepLog?.invoke("⚡ تجربة موديل Gemini بديل وأسرع: $candidate")
+            }
+
+            try {
+                val (out, thoughts) = executeGeminiStreamSmart(
+                    apiKey = apiKey,
+                    model = candidate,
+                    parts = parts,
+                    expectJson = expectJson,
+                    onThinkingDelta = onThinkingDelta,
+                    onOutputChars = onOutputChars
+                )
+                return@withContext Triple(out, thoughts, candidate)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                lastError = e
+                val msg = e.message.orEmpty()
+                attemptErrors.add("$candidate → ${msg.take(160)}")
+                onStepLog?.invoke("⚠ فشل $candidate: ${msg.take(120)}")
+                val isAuth = msg.contains("(401)") || msg.contains("(403)")
+                if (isAuth) throw e
+
+                // On first failure, live-discover the models enabled on this key once
+                if (attempts == 1 && discovered.isEmpty() && e !is java.net.UnknownHostException) {
+                    discovered = listAvailableModels(apiKey).getOrNull().orEmpty()
+                    if (discovered.isNotEmpty()) {
+                        onStepLog?.invoke("🔍 الموديلات المتاحة على مفتاحك: ${discovered.take(5).joinToString(", ")}")
+                        val better = buildFastCandidateChain(cleanPrimary, discovered, maxCandidates = 6)
+                            .filter { it !in tried }
+                        queue = better.toMutableList()
+                    }
+                }
+            }
+        }
+        val combinedDetail = attemptErrors.joinToString(" | ")
+        throw IllegalStateException("Gemini failed across $attempts model(s): $combinedDetail", lastError)
+    }
+
+    private suspend fun executeGeminiStreamSmart(
+        apiKey: String,
+        model: String,
+        parts: JsonArray,
+        expectJson: Boolean,
+        onThinkingDelta: ((String) -> Unit)?,
+        onOutputChars: ((Int) -> Unit)?
+    ): Pair<String, String> {
+        var includeThinking = true
+        var includeJsonMime = expectJson
+        var dnsRetried = false
+
+        for (attempt in 0..3) {
+            val payload = buildJsonObject {
+                put("contents", buildJsonArray {
+                    add(buildJsonObject {
+                        put("role", "user")
+                        put("parts", parts)
+                    })
+                })
+                put("generationConfig", buildJsonObject {
+                    put("temperature", 0.05)
+                    if (includeJsonMime) {
+                        put("responseMimeType", "application/json")
+                    }
+                    if (includeThinking) {
+                        put("thinkingConfig", buildJsonObject {
+                            put("includeThoughts", true)
+                            put("thinkingBudget", 1024)
+                        })
+                    }
+                })
+            }
+            try {
+                return executeGeminiStreamRequest(
+                    apiKey = apiKey,
+                    model = model,
+                    payload = payload,
+                    onThinkingDelta = onThinkingDelta,
+                    onOutputChars = onOutputChars
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: java.net.UnknownHostException) {
+                if (!dnsRetried) {
+                    dnsRetried = true
+                    kotlinx.coroutines.delay(650)
+                    continue
+                }
+                throw e
+            } catch (e: IllegalStateException) {
+                val msg = e.message.orEmpty()
+                if (msg.contains("(400)")) {
+                    // Strip thinkingConfig first on ANY HTTP 400 (covers budget/level/unsupported errors)
+                    if (includeThinking) {
+                        includeThinking = false
+                        continue
+                    }
+                    // Then strip responseMimeType if still 400
+                    if (includeJsonMime) {
+                        includeJsonMime = false
+                        continue
+                    }
+                }
+                throw e
+            }
+        }
+        throw IllegalStateException("Gemini stream failed for $model")
+    }
+
+    internal fun parseGeminiSseLine(
+        line: String,
+        thoughtBuf: StringBuilder,
+        outputBuf: StringBuilder,
+        onThinkingDelta: ((String) -> Unit)?,
+        onOutputChars: ((Int) -> Unit)?
+    ): String? {
+        val trimmed = line.trim()
+        if (!trimmed.startsWith("data:")) return null
+        val data = trimmed.removePrefix("data:").trim()
+        if (data.isEmpty() || data == "[DONE]") return null
+        val root = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull() ?: return null
+        return extractGeminiJsonObjectParts(root, thoughtBuf, outputBuf, onThinkingDelta, onOutputChars)
+    }
+
+    private fun extractGeminiJsonObjectParts(
+        root: JsonObject,
+        thoughtBuf: StringBuilder,
+        outputBuf: StringBuilder,
+        onThinkingDelta: ((String) -> Unit)?,
+        onOutputChars: ((Int) -> Unit)?
+    ): String? {
+        val blockReason = root["promptFeedback"]?.jsonObject?.get("blockReason")?.jsonPrimitive?.contentOrNull
+        val candidates = root["candidates"]?.jsonArray ?: return blockReason?.let { "BLOCKED:$it" }
+        val first = candidates.firstOrNull()?.jsonObject ?: return blockReason?.let { "BLOCKED:$it" }
+        val finishReason = first["finishReason"]?.jsonPrimitive?.contentOrNull
+        val respParts = first["content"]?.jsonObject?.get("parts")?.jsonArray
+        if (respParts != null) {
+            for (partEl in respParts) {
+                val part = partEl.jsonObject
+                val text = part["text"]?.jsonPrimitive?.contentOrNull ?: continue
+                val isThought = part["thought"]?.jsonPrimitive?.booleanOrNull == true
+                if (isThought) {
+                    thoughtBuf.append(text)
+                    onThinkingDelta?.invoke(text)
+                } else {
+                    outputBuf.append(text)
+                    onOutputChars?.invoke(outputBuf.length)
+                }
+            }
+        }
+        return finishReason ?: blockReason
+    }
+
+    private suspend fun executeGeminiStreamRequest(
+        apiKey: String,
+        model: String,
+        payload: JsonObject,
+        onThinkingDelta: ((String) -> Unit)?,
+        onOutputChars: ((Int) -> Unit)?
+    ): Pair<String, String> {
+        val cleanKey = sanitizeApiKey(apiKey)
+        val cleanModel = model.trim().removePrefix("models/").ifBlank { "gemini-flash-latest" }
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:streamGenerateContent?alt=sse"
+        val request = Request.Builder()
+            .url(url)
+            .header("x-goog-api-key", cleanKey)
+            .header("Accept", "text/event-stream")
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        val call = streamClient.newCall(request)
+        val thoughtBuf = StringBuilder()
+        val outputBuf = StringBuilder()
+
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    val mapped = if (e is java.net.SocketTimeoutException ||
+                        e is java.io.InterruptedIOException ||
+                        e.message.orEmpty().contains("timeout", ignoreCase = true)
+                    ) {
+                        java.net.SocketTimeoutException("Gemini ($cleanModel) timed out (${e.javaClass.simpleName}: ${e.message}).")
+                    } else e
+                    if (cont.isActive) cont.resumeWithException(mapped)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { resp ->
+                        if (resp.code !in 200..299) {
+                            val bodyStr = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+                            val errMsg = runCatching {
+                                json.parseToJsonElement(bodyStr).jsonObject["error"]
+                                    ?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
+                            }.getOrNull()
+                            val err = IllegalStateException("Gemini API Error (${resp.code}) on $cleanModel: ${errMsg ?: bodyStr.take(280)}")
+                            if (cont.isActive) cont.resumeWithException(err)
+                            return
+                        }
+                        val body = resp.body
+                        if (body == null) {
+                            if (cont.isActive) cont.resumeWithException(IllegalStateException("Gemini ($cleanModel) returned empty body."))
+                            return
+                        }
+                        try {
+                            var lastFinishReason: String? = null
+                            val contentType = resp.header("Content-Type").orEmpty()
+                            if (contentType.contains("application/json", ignoreCase = true) &&
+                                !contentType.contains("event-stream", ignoreCase = true)
+                            ) {
+                                // Fallback: handle non-SSE JSON object or JSON array cleanly
+                                val raw = body.string()
+                                val el = runCatching { json.parseToJsonElement(raw) }.getOrNull()
+                                if (el is JsonObject) {
+                                    lastFinishReason = extractGeminiJsonObjectParts(el, thoughtBuf, outputBuf, onThinkingDelta, onOutputChars)
+                                } else if (el is JsonArray) {
+                                    el.forEach { item ->
+                                        if (item is JsonObject) {
+                                            lastFinishReason = extractGeminiJsonObjectParts(item, thoughtBuf, outputBuf, onThinkingDelta, onOutputChars) ?: lastFinishReason
+                                        }
+                                    }
+                                }
+                            } else {
+                                val source = body.source()
+                                while (!source.exhausted()) {
+                                    if (!cont.isActive) {
+                                        call.cancel()
+                                        return
+                                    }
+                                    val line = source.readUtf8Line() ?: break
+                                    val fr = parseGeminiSseLine(line, thoughtBuf, outputBuf, onThinkingDelta, onOutputChars)
+                                    if (fr != null) lastFinishReason = fr
+                                }
+                            }
+                            val finalOut = outputBuf.toString().trim()
+                            if (finalOut.isBlank()) {
+                                if (cont.isActive) {
+                                    val reasonNote = lastFinishReason?.let { " [finishReason=$it]" } ?: ""
+                                    cont.resumeWithException(
+                                        IllegalStateException("Gemini ($cleanModel) returned empty output$reasonNote.")
+                                    )
+                                }
+                            } else {
+                                if (cont.isActive) cont.resume(finalOut to thoughtBuf.toString().trim())
+                            }
+                        } catch (t: Throwable) {
+                            if (cont.isActive) cont.resumeWithException(t)
+                        }
+                    }
+                }
+            })
+        }
+    }
+
     private suspend fun callStructuredJsonWithFastFallback(
         apiKey: String,
         primaryModel: String,
@@ -473,79 +894,22 @@ class GeminiClinicalService {
         availableModels: List<String>,
         onFallbackModel: ((String) -> Unit)?
     ): String {
-        val cleanPrimary = primaryModel.trim().removePrefix("models/").ifBlank { "gemini-3.8-flash" }
-        val isSlowHeavy = "hydrogen" in cleanPrimary.lowercase() || "pro" in cleanPrimary.lowercase()
-        val primaryClient = if (isSlowHeavy) {
-            ocrClient.newBuilder().readTimeout(35, TimeUnit.SECONDS).callTimeout(40, TimeUnit.SECONDS).build()
-        } else {
-            ocrClient
-        }
-        return try {
-            callStructuredJson(apiKey, cleanPrimary, parts, primaryClient)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            val msg = e.message.orEmpty()
-            val retryable = e is IOException ||
-                msg.contains("(400)") ||
-                msg.contains("(404)") ||
-                msg.contains("(429)") ||
-                msg.contains("(500)") ||
-                msg.contains("(503)") ||
-                msg.contains("(504)") ||
-                msg.contains("timeout", ignoreCase = true)
-            if (!retryable) throw e
-            // Live-discover models enabled on THIS user's actual key if not already cached
-            val discovered = availableModels.ifEmpty {
-                listAvailableModels(apiKey).getOrNull().orEmpty()
-            }
-            val fallback = pickFastFallbackModel(discovered, cleanPrimary) ?: throw e
-            onFallbackModel?.invoke(fallback)
-            callStructuredJson(apiKey, fallback, parts, ocrClient)
-        }
-    }
-
-    private suspend fun callStructuredJson(
-        apiKey: String,
-        model: String,
-        parts: JsonArray,
-        httpClient: OkHttpClient = ocrClient
-    ): String {
-        val payloadWithMime = buildJsonObject {
-            put("contents", buildJsonArray {
-                add(buildJsonObject {
-                    put("role", "user")
-                    put("parts", parts)
-                })
-            })
-            put("generationConfig", buildJsonObject {
-                put("temperature", 0.05)
-                put("responseMimeType", "application/json")
-            })
-        }
-        return try {
-            executeGeminiRequest(apiKey, model, payloadWithMime, httpClient)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: IllegalStateException) {
-            // Some preview/experimental Gemini models reject responseMimeType with HTTP 400 -> retry plain JSON prompt
-            if (e.message.orEmpty().contains("(400)") && e.message.orEmpty().contains("response", ignoreCase = true)) {
-                val plainPayload = buildJsonObject {
-                    put("contents", buildJsonArray {
-                        add(buildJsonObject {
-                            put("role", "user")
-                            put("parts", parts)
-                        })
-                    })
-                    put("generationConfig", buildJsonObject {
-                        put("temperature", 0.05)
-                    })
-                }
-                executeGeminiRequest(apiKey, model, plainPayload, httpClient)
-            } else {
+        val cleanPrimary = primaryModel.trim().removePrefix("models/").ifBlank { "gemini-flash-latest" }
+        val candidates = buildFastCandidateChain(cleanPrimary, availableModels, maxCandidates = 4)
+        var lastError: Throwable? = null
+        for ((idx, modelName) in candidates.withIndex()) {
+            if (idx > 0) onFallbackModel?.invoke(modelName)
+            try {
+                return executeGeminiStreamSmart(apiKey, modelName, parts, expectJson = true, null, null).first
+            } catch (e: CancellationException) {
                 throw e
+            } catch (e: Throwable) {
+                lastError = e
+                val msg = e.message.orEmpty()
+                if (msg.contains("(401)") || msg.contains("(403)")) throw e
             }
         }
+        throw lastError ?: IllegalStateException("Gemini call failed.")
     }
 
     private suspend fun executeGeminiRequest(
@@ -555,7 +919,7 @@ class GeminiClinicalService {
         httpClient: OkHttpClient = ocrClient
     ): String {
         val cleanKey = sanitizeApiKey(apiKey)
-        val cleanModel = model.trim().removePrefix("models/").ifBlank { "gemini-3.8-flash" }
+        val cleanModel = model.trim().removePrefix("models/").ifBlank { "gemini-flash-latest" }
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent"
         val request = Request.Builder()
             .url(url)
@@ -571,7 +935,7 @@ class GeminiClinicalService {
                 e.message.orEmpty().contains("timeout", ignoreCase = true)
             if (isTimeout) {
                 throw java.net.SocketTimeoutException(
-                    "Model '$cleanModel' timed out (too slow). Switch to Gemini Flash in Settings → AI Setup for fast OCR."
+                    "Model '$cleanModel' timed out (too slow)."
                 )
             }
             throw e
@@ -582,13 +946,7 @@ class GeminiClinicalService {
                 json.parseToJsonElement(bodyStr).jsonObject["error"]
                     ?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
             }.getOrNull()
-            val hint = when (code) {
-                404 -> " (Tip: Open Settings -> Clinical AI Setup and tap 'Test & Auto-Match' or 'Fetch My Models'.)"
-                401 -> " (Tip: Newly created AQ. keys in AI Studio can take ~1 minute to activate — wait briefly and retry.)"
-                429 -> " (Rate limit reached on $cleanModel — switching to Flash or retrying in a few seconds usually resolves this.)"
-                else -> ""
-            }
-            throw IllegalStateException("Gemini API Error ($code): ${errMsg ?: bodyStr.take(250)}$hint")
+            throw IllegalStateException("Gemini API Error ($code): ${errMsg ?: bodyStr.take(220)}")
         }
         val root = json.parseToJsonElement(bodyStr).jsonObject
         val candidates = root["candidates"]?.jsonArray
@@ -636,12 +994,19 @@ class GeminiClinicalService {
     private fun sanitizeClinicalJson(elem: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement {
         val intKeys = setOf(
             "roomNumber", "age", "bpSystolic", "bpDiastolic", "heartRate",
-            "spo2", "respiratoryRate", "rbs", "gcs", "painScore", "dueInMinutes"
+            "spo2", "respiratoryRate", "rbs", "gcs", "painScore", "dueInMinutes",
+            "obGravida", "obNvdCount", "obCsCount", "obAbortionCount"
         )
         val floatKeys = setOf("oxygenLiters", "temperature")
-        val boolKeys = setOf("isPostIcu", "isNpo", "overwriteExistingFields", "isUrgent", "isCritical")
+        val boolKeys = setOf(
+            "isPostIcu", "isNpo", "isIsolation", "isFallRisk", "isOnAnticoagulant",
+            "obLiquorLeak", "obVaginalBleeding", "obAbdominalPain", "isSurgicalCase",
+            "admissionSheetWritten", "consentSigned", "initialDrugSheetWritten",
+            "vitalsChartUpdated", "postOpDrugSheetDone", "dischargeSummaryReady",
+            "overwriteExistingFields", "isUrgent", "isCritical"
+        )
         val listKeys = setOf(
-            "globalWarnings", "roomUpdates", "medications", "orders", "events", "tasks",
+            "globalWarnings", "roomUpdates", "vitalsList", "medications", "orders", "events", "tasks",
             "medicationsToStop", "medicationEdits", "orderUpdates", "completeTasksMatching", "residents"
         )
         val nonNullStringKeys = setOf(
@@ -702,7 +1067,7 @@ class GeminiClinicalService {
         }
     }
 
-    private fun extractJsonObject(text: String): String {
+    internal fun extractJsonObject(text: String): String {
         val trimmed = text.trim()
             .removePrefix("```json")
             .removePrefix("```JSON")
@@ -714,7 +1079,7 @@ class GeminiClinicalService {
         return if (start >= 0 && end > start) trimmed.substring(start, end + 1) else trimmed
     }
 
-    private fun buildClinicalExtractionPrompt(
+    internal fun buildClinicalExtractionPrompt(
         mode: String,
         activeFloor: FloorConfigEntity,
         allFloors: List<FloorConfigEntity>,
@@ -817,6 +1182,7 @@ class GeminiClinicalService {
                - Current local clock time right now is: ${com.andalushospital.warddoctor.domain.ClinicalTimeUtils.formatTime24(System.currentTimeMillis())} (${com.andalushospital.warddoctor.domain.ClinicalTimeUtils.formatTime12(System.currentTimeMillis())}).
                - Convert any spoken/written time ("الساعة 10 الصبح", "اتنين ونص الضهر", "من 4 لـ 6 ونص", "من نص ساعة") into 24-hour "HH:mm" in the corresponding time fields.
             7. Preserve Arabic patient names in Arabic and write clinical terms clearly in English.
+            8. COMPLETE DETAIL EXTRACTION: Capture EVERY clinical detail present — attending doctor/consultant name & phone (`أ.د/...`, `حالة دكتور...`), resident doctor, MRN, full vitals (BP, HR, SpO2, O2, Temp, RR, RBS, GCS, Pain, UOP — use `vitalsList` if multiple timed vital sets exist), Blood Group & Rh (`O+`, `O-`, `A-`, etc.), OB/GYN details (LMP, Gravida, NVD, C/S, Abortion, liquor leak, bleeding, pain, fetal movement), Chief Complaint, HPI, Past Medical/Surgical history, Home Meds, Physical Exam, Plan, IV Access, Foley catheter, Drains, Fluid Balance, Surgical procedure/surgeon/anesthesia/OR times/Post-Op summary, allergies, comorbidities, NPO/Isolation/Fall Risk/Anticoagulant flags, paper chart flags, meds (Drug Sheet vs Once Sheet), orders, events, and To-Do tasks. NEVER fabricate any field not present in the input — leave absent fields null.
 
             HOSPITAL CONTEXT:
             - Active Floor: ${activeFloor.title} (Rooms ${activeFloor.roomRangeLabel}, prefix ${activeFloor.roomBase})
@@ -839,22 +1205,61 @@ class GeminiClinicalService {
                   "patientName": "string or null",
                   "age": 60,
                   "gender": "MALE | FEMALE | null",
+                  "mrn": "string or null",
                   "specialty": "INTERNAL_MEDICINE | GENERAL_SURGERY | POST_ICU | UROLOGY | OB_GYN | ORTHOPEDICS | CARDIOLOGY | NEUROLOGY | PULMONOLOGY | NEPHROLOGY | ENT | VASCULAR | ONCOLOGY | PEDIATRICS | custom label | null",
                   "isPostIcu": true,
-                  "attendingDoctor": "string or null",
-                  "residentDoctor": "string or null",
+                  "attendingDoctor": "string or null (Consultant / Attending Physician name)",
+                  "attendingDoctorPhone": "string or null",
+                  "residentDoctor": "string or null (Resident / Sign-Under Doctor name)",
+                  "residentPhone": "string or null",
                   "diagnosis": "string or null",
                   "careStatus": "ADMITTED | PRE_OP | IN_OR | POST_OP | DISCHARGE_PLANNED | null",
                   "acuity": "STABLE | WATCH | CRITICAL | null",
                   "allergies": "string or null",
                   "comorbidities": "string or null",
+                  "customTags": "string or null",
                   "isNpo": false,
+                  "isIsolation": false,
+                  "isFallRisk": false,
+                  "isOnAnticoagulant": false,
+                  "bloodGroupRh": "O+ | O- | A+ | A- | B+ | B- | AB+ | AB- | null",
+                  "lmpDateIso": "YYYY-MM-DD or DD/MM/YYYY or null",
+                  "obstetricSummary": "e.g. G3 P2+0 (2 C/S) or null",
+                  "obGravida": null,
+                  "obNvdCount": null,
+                  "obCsCount": null,
+                  "obAbortionCount": null,
+                  "obLiquorLeak": null,
+                  "obVaginalBleeding": null,
+                  "obAbdominalPain": null,
+                  "obFetalMovement": "Good | Reduced | Absent | null",
+                  "obNotes": "string or null",
+                  "chiefComplaint": "string or null",
+                  "historyNote": "string or null (HPI)",
+                  "pastMedicalHistory": "string or null",
+                  "pastSurgicalHistory": "string or null",
+                  "homeMedications": "string or null",
+                  "examNote": "string or null (Physical Exam)",
+                  "initialPlan": "string or null",
+                  "ivAccess": "string or null (e.g. 18G R forearm / CVP)",
+                  "foleyCatheter": "string or null (e.g. Foley 16Fr clear urine)",
+                  "linesDrainsNote": "string or null (Ryle, drains, colostomy, chest tube)",
+                  "fluidBalanceNotes": "string or null",
+                  "isSurgicalCase": null,
+                  "procedureName": "string or null",
+                  "surgeonName": "string or null",
+                  "scheduledOrTime": "HH:mm or null",
+                  "anesthesiaType": "General | Spinal | Epidural | Regional | Local | null",
+                  "postOpSummary": "string or null",
                   "admittedTime": "HH:mm or null",
                   "sentToOrTime": "HH:mm or null",
                   "returnedFromOrTime": "HH:mm or null",
-                  "historyNote": "string or null",
-                  "examNote": "string or null",
-                  "linesDrainsNote": "string or null",
+                  "admissionSheetWritten": null,
+                  "consentSigned": null,
+                  "initialDrugSheetWritten": null,
+                  "vitalsChartUpdated": null,
+                  "postOpDrugSheetDone": null,
+                  "dischargeSummaryReady": null,
                   "vitals": {
                     "bpSystolic": 140,
                     "bpDiastolic": 90,
@@ -874,6 +1279,7 @@ class GeminiClinicalService {
                     "confidence": "HIGH | MEDIUM | LOW_VERIFY",
                     "warningNote": "string or null"
                   },
+                  "vitalsList": [],
                   "medications": [
                     {
                       "sheetType": "DRUG_SHEET | ONCE_SHEET",

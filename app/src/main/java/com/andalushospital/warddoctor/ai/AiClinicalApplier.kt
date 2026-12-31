@@ -23,6 +23,7 @@ import com.andalushospital.warddoctor.data.model.Specialty
 import com.andalushospital.warddoctor.data.model.TaskCategory
 import com.andalushospital.warddoctor.data.repo.WardRepository
 import com.andalushospital.warddoctor.domain.ClinicalTimeUtils
+import com.andalushospital.warddoctor.domain.ObstetricCalculator
 
 data class AiApplySummary(
     val roomsUpdated: Int,
@@ -38,8 +39,9 @@ data class AiApplySummary(
 
 /**
  * Commits ONLY physician-verified AI extractions into Room DB cleanly,
- * supporting BOTH adding new clinical entries AND safe edits/stops/result updates
- * on existing patient records.
+ * covering 100% of every patient detail (identity, attending/resident doctors & phones,
+ * MRN, blood group/Rh, full OB/GYN, history/exam/lines/drains, OR/surgery, paper flags,
+ * single or multiple vitals readings, Drug & Once sheets, orders, events, tasks, and safe edits).
  */
 class AiClinicalApplier(private val repository: WardRepository) {
 
@@ -72,6 +74,12 @@ class AiClinicalApplier(private val repository: WardRepository) {
             } else {
                 ClinicalTimeUtils.parseClinicalTime(u.returnedFromOrTime, now)
             }
+            val normalizedLmp = u.lmpDateIso?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
+                ObstetricCalculator.normalizeToIso(raw) ?: raw
+            }
+            val normalizedBloodRh = normalizeBloodGroupRh(u.bloodGroupRh)
+            val obSummaryResolved = u.obstetricSummary?.trim()?.takeIf { it.isNotBlank() }
+                ?: buildObSummaryIfNumbers(u.obGravida, u.obNvdCount, u.obCsCount, u.obAbortionCount)
 
             val patient: PatientEntity = if (existing == null) {
                 val parsedSpecialty = Specialty.fromFlexible(u.specialty)
@@ -80,28 +88,72 @@ class AiClinicalApplier(private val repository: WardRepository) {
                 } else ""
                 val careStatus = CareStatus.fromFlexible(u.careStatus)
                 val isPostIcu = u.isPostIcu == true || parsedSpecialty == Specialty.POST_ICU || careStatus == CareStatus.POST_ICU
+                val isSurgical = u.isSurgicalCase == true ||
+                    !u.procedureName.isNullOrBlank() ||
+                    !u.surgeonName.isNullOrBlank() ||
+                    parsedSentToOrAt != null ||
+                    parsedReturnedFromOrAt != null ||
+                    careStatus in listOf(CareStatus.PRE_OP, CareStatus.IN_OR, CareStatus.POST_OP)
+
                 val newPatient = PatientEntity(
                     floorNumber = targetFloor.floorNumber,
                     roomNumber = roomNum,
-                    fullName = u.patientName?.takeIf { it.isNotBlank() } ?: "Patient Room $roomNum",
+                    fullName = u.patientName?.trim()?.takeIf { it.isNotBlank() } ?: "Patient Room $roomNum",
                     age = u.age ?: 0,
                     gender = Gender.fromFlexible(u.gender),
+                    mrn = u.mrn?.trim().orEmpty(),
                     specialty = parsedSpecialty,
                     customSpecialtyLabel = customSpec,
                     isPostIcu = isPostIcu,
-                    attendingDoctorName = u.attendingDoctor.orEmpty(),
-                    residentName = u.residentDoctor.orEmpty(),
-                    primaryDiagnosis = u.diagnosis.orEmpty(),
+                    attendingDoctorName = u.attendingDoctor?.trim().orEmpty(),
+                    attendingDoctorPhone = u.attendingDoctorPhone?.trim().orEmpty(),
+                    residentName = u.residentDoctor?.trim().orEmpty(),
+                    residentPhone = u.residentPhone?.trim().orEmpty(),
+                    primaryDiagnosis = u.diagnosis?.trim().orEmpty(),
                     acuity = AcuityLevel.fromFlexible(u.acuity),
                     careStatus = careStatus,
-                    allergies = u.allergies.orEmpty(),
-                    comorbidities = u.comorbidities.orEmpty(),
+                    allergies = u.allergies?.trim().orEmpty(),
+                    comorbidities = u.comorbidities?.trim().orEmpty(),
+                    customTags = u.customTags?.trim().orEmpty(),
                     isNpo = u.isNpo ?: false,
-                    hpi = u.historyNote.orEmpty(),
-                    physicalExam = u.examNote.orEmpty(),
-                    drainsNotes = u.linesDrainsNote.orEmpty(),
-                    isSurgicalCase = parsedSentToOrAt != null || parsedReturnedFromOrAt != null ||
-                        careStatus in listOf(CareStatus.PRE_OP, CareStatus.IN_OR, CareStatus.POST_OP),
+                    isIsolation = u.isIsolation ?: false,
+                    isFallRisk = u.isFallRisk ?: false,
+                    isOnAnticoagulant = u.isOnAnticoagulant ?: false,
+                    bloodGroupRh = normalizedBloodRh.orEmpty(),
+                    lmpDateIso = normalizedLmp.orEmpty(),
+                    obstetricSummary = obSummaryResolved.orEmpty(),
+                    obGravida = u.obGravida ?: 0,
+                    obNvdCount = u.obNvdCount ?: 0,
+                    obCsCount = u.obCsCount ?: 0,
+                    obAbortionCount = u.obAbortionCount ?: 0,
+                    obLiquorLeak = u.obLiquorLeak ?: false,
+                    obVaginalBleeding = u.obVaginalBleeding ?: false,
+                    obAbdominalPain = u.obAbdominalPain ?: false,
+                    obFetalMovement = u.obFetalMovement?.trim().orEmpty(),
+                    obNotes = u.obNotes?.trim().orEmpty(),
+                    chiefComplaint = u.chiefComplaint?.trim().orEmpty(),
+                    hpi = u.historyNote?.trim().orEmpty(),
+                    pastMedicalHistory = u.pastMedicalHistory?.trim().orEmpty(),
+                    pastSurgicalHistory = u.pastSurgicalHistory?.trim().orEmpty(),
+                    homeMedications = u.homeMedications?.trim().orEmpty(),
+                    physicalExam = u.examNote?.trim().orEmpty(),
+                    initialPlan = u.initialPlan?.trim().orEmpty(),
+                    ivAccess = u.ivAccess?.trim().orEmpty(),
+                    foleyCatheter = u.foleyCatheter?.trim().orEmpty(),
+                    drainsNotes = u.linesDrainsNote?.trim().orEmpty(),
+                    fluidBalanceNotes = u.fluidBalanceNotes?.trim().orEmpty(),
+                    admissionSheetWritten = u.admissionSheetWritten ?: false,
+                    consentSigned = u.consentSigned ?: false,
+                    initialDrugSheetWritten = u.initialDrugSheetWritten ?: false,
+                    vitalsChartUpdated = u.vitalsChartUpdated ?: false,
+                    postOpDrugSheetDone = u.postOpDrugSheetDone ?: false,
+                    dischargeSummaryReady = u.dischargeSummaryReady ?: false,
+                    isSurgicalCase = isSurgical,
+                    procedureName = u.procedureName?.trim().orEmpty(),
+                    surgeonName = u.surgeonName?.trim().orEmpty(),
+                    scheduledOrTime = u.scheduledOrTime?.trim().orEmpty(),
+                    anesthesiaType = u.anesthesiaType?.trim().orEmpty(),
+                    postOpSummary = u.postOpSummary?.trim().orEmpty(),
                     sentToOrAt = parsedSentToOrAt,
                     returnedFromOrAt = parsedReturnedFromOrAt,
                     admittedAt = parsedAdmittedAt ?: now
@@ -115,23 +167,69 @@ class AiClinicalApplier(private val repository: WardRepository) {
             } else {
                 val forceEdit = u.overwriteExistingFields
                 val nextCareStatus = if (!u.careStatus.isNullOrBlank()) CareStatus.fromFlexible(u.careStatus) else existing.careStatus
+                val nextSpec = if (!u.specialty.isNullOrBlank()) Specialty.fromFlexible(u.specialty) else existing.specialty
+                val nextCustomSpec = if (!u.specialty.isNullOrBlank() && nextSpec == Specialty.OTHER) {
+                    u.specialty.trim()
+                } else existing.customSpecialtyLabel
+
                 val updated = existing.copy(
-                    fullName = if ((forceEdit || existing.fullName.startsWith("Patient Room")) && !u.patientName.isNullOrBlank()) u.patientName else existing.fullName,
-                    age = if ((forceEdit || existing.age == 0) && (u.age ?: 0) > 0) u.age!! else existing.age,
-                    specialty = if (!u.specialty.isNullOrBlank()) Specialty.fromFlexible(u.specialty) else existing.specialty,
+                    // Because every field was explicitly reviewed & approved in the Confirmation Box, apply approved non-blank values cleanly!
+                    fullName = u.patientName?.trim()?.takeIf { it.isNotBlank() } ?: existing.fullName,
+                    age = u.age?.takeIf { it > 0 } ?: existing.age,
+                    gender = if (!u.gender.isNullOrBlank()) Gender.fromFlexible(u.gender) else existing.gender,
+                    mrn = u.mrn?.trim()?.takeIf { it.isNotBlank() } ?: existing.mrn,
+                    specialty = nextSpec,
+                    customSpecialtyLabel = nextCustomSpec,
                     isPostIcu = u.isPostIcu ?: (existing.isPostIcu || nextCareStatus == CareStatus.POST_ICU),
-                    attendingDoctorName = if ((forceEdit || existing.attendingDoctorName.isBlank()) && !u.attendingDoctor.isNullOrBlank()) u.attendingDoctor else existing.attendingDoctorName,
-                    residentName = if ((forceEdit || existing.residentName.isBlank()) && !u.residentDoctor.isNullOrBlank()) u.residentDoctor else existing.residentName,
-                    primaryDiagnosis = if ((forceEdit || existing.primaryDiagnosis.isBlank()) && !u.diagnosis.isNullOrBlank()) u.diagnosis else existing.primaryDiagnosis,
+                    attendingDoctorName = u.attendingDoctor?.trim()?.takeIf { it.isNotBlank() } ?: existing.attendingDoctorName,
+                    attendingDoctorPhone = u.attendingDoctorPhone?.trim()?.takeIf { it.isNotBlank() } ?: existing.attendingDoctorPhone,
+                    residentName = u.residentDoctor?.trim()?.takeIf { it.isNotBlank() } ?: existing.residentName,
+                    residentPhone = u.residentPhone?.trim()?.takeIf { it.isNotBlank() } ?: existing.residentPhone,
+                    primaryDiagnosis = u.diagnosis?.trim()?.takeIf { it.isNotBlank() } ?: existing.primaryDiagnosis,
                     acuity = if (!u.acuity.isNullOrBlank()) AcuityLevel.fromFlexible(u.acuity) else existing.acuity,
                     careStatus = nextCareStatus,
                     allergies = if (forceEdit && u.allergies != null) u.allergies.trim() else mergeUniqueText(existing.allergies, u.allergies),
                     comorbidities = if (forceEdit && u.comorbidities != null) u.comorbidities.trim() else mergeUniqueText(existing.comorbidities, u.comorbidities),
+                    customTags = if (forceEdit && u.customTags != null) u.customTags.trim() else mergeUniqueText(existing.customTags, u.customTags),
                     isNpo = u.isNpo ?: existing.isNpo,
-                    hpi = appendNote(existing.hpi, u.historyNote),
-                    physicalExam = appendNote(existing.physicalExam, u.examNote),
-                    drainsNotes = appendNote(existing.drainsNotes, u.linesDrainsNote),
-                    isSurgicalCase = existing.isSurgicalCase || parsedSentToOrAt != null || parsedReturnedFromOrAt != null,
+                    isIsolation = u.isIsolation ?: existing.isIsolation,
+                    isFallRisk = u.isFallRisk ?: existing.isFallRisk,
+                    isOnAnticoagulant = u.isOnAnticoagulant ?: existing.isOnAnticoagulant,
+                    bloodGroupRh = normalizedBloodRh ?: existing.bloodGroupRh,
+                    lmpDateIso = normalizedLmp ?: existing.lmpDateIso,
+                    obstetricSummary = obSummaryResolved ?: existing.obstetricSummary,
+                    obGravida = u.obGravida ?: existing.obGravida,
+                    obNvdCount = u.obNvdCount ?: existing.obNvdCount,
+                    obCsCount = u.obCsCount ?: existing.obCsCount,
+                    obAbortionCount = u.obAbortionCount ?: existing.obAbortionCount,
+                    obLiquorLeak = u.obLiquorLeak ?: existing.obLiquorLeak,
+                    obVaginalBleeding = u.obVaginalBleeding ?: existing.obVaginalBleeding,
+                    obAbdominalPain = u.obAbdominalPain ?: existing.obAbdominalPain,
+                    obFetalMovement = u.obFetalMovement?.trim()?.takeIf { it.isNotBlank() } ?: existing.obFetalMovement,
+                    obNotes = if (forceEdit && u.obNotes != null) u.obNotes.trim() else appendNote(existing.obNotes, u.obNotes),
+                    chiefComplaint = if (forceEdit && u.chiefComplaint != null) u.chiefComplaint.trim() else appendNote(existing.chiefComplaint, u.chiefComplaint),
+                    hpi = if (forceEdit && u.historyNote != null) u.historyNote.trim() else appendNote(existing.hpi, u.historyNote),
+                    pastMedicalHistory = if (forceEdit && u.pastMedicalHistory != null) u.pastMedicalHistory.trim() else mergeUniqueText(existing.pastMedicalHistory, u.pastMedicalHistory),
+                    pastSurgicalHistory = if (forceEdit && u.pastSurgicalHistory != null) u.pastSurgicalHistory.trim() else mergeUniqueText(existing.pastSurgicalHistory, u.pastSurgicalHistory),
+                    homeMedications = if (forceEdit && u.homeMedications != null) u.homeMedications.trim() else mergeUniqueText(existing.homeMedications, u.homeMedications),
+                    physicalExam = if (forceEdit && u.examNote != null) u.examNote.trim() else appendNote(existing.physicalExam, u.examNote),
+                    initialPlan = if (forceEdit && u.initialPlan != null) u.initialPlan.trim() else appendNote(existing.initialPlan, u.initialPlan),
+                    ivAccess = u.ivAccess?.trim()?.takeIf { it.isNotBlank() } ?: existing.ivAccess,
+                    foleyCatheter = u.foleyCatheter?.trim()?.takeIf { it.isNotBlank() } ?: existing.foleyCatheter,
+                    drainsNotes = if (forceEdit && u.linesDrainsNote != null) u.linesDrainsNote.trim() else appendNote(existing.drainsNotes, u.linesDrainsNote),
+                    fluidBalanceNotes = if (forceEdit && u.fluidBalanceNotes != null) u.fluidBalanceNotes.trim() else appendNote(existing.fluidBalanceNotes, u.fluidBalanceNotes),
+                    admissionSheetWritten = u.admissionSheetWritten ?: existing.admissionSheetWritten,
+                    consentSigned = u.consentSigned ?: existing.consentSigned,
+                    initialDrugSheetWritten = u.initialDrugSheetWritten ?: existing.initialDrugSheetWritten,
+                    vitalsChartUpdated = u.vitalsChartUpdated ?: existing.vitalsChartUpdated,
+                    postOpDrugSheetDone = u.postOpDrugSheetDone ?: existing.postOpDrugSheetDone,
+                    dischargeSummaryReady = u.dischargeSummaryReady ?: existing.dischargeSummaryReady,
+                    isSurgicalCase = u.isSurgicalCase ?: (existing.isSurgicalCase || !u.procedureName.isNullOrBlank() || parsedSentToOrAt != null || parsedReturnedFromOrAt != null),
+                    procedureName = u.procedureName?.trim()?.takeIf { it.isNotBlank() } ?: existing.procedureName,
+                    surgeonName = u.surgeonName?.trim()?.takeIf { it.isNotBlank() } ?: existing.surgeonName,
+                    scheduledOrTime = u.scheduledOrTime?.trim()?.takeIf { it.isNotBlank() } ?: existing.scheduledOrTime,
+                    anesthesiaType = u.anesthesiaType?.trim()?.takeIf { it.isNotBlank() } ?: existing.anesthesiaType,
+                    postOpSummary = if (forceEdit && u.postOpSummary != null) u.postOpSummary.trim() else appendNote(existing.postOpSummary, u.postOpSummary),
                     admittedAt = parsedAdmittedAt ?: existing.admittedAt,
                     sentToOrAt = parsedSentToOrAt ?: existing.sentToOrAt,
                     returnedFromOrAt = parsedReturnedFromOrAt ?: existing.returnedFromOrAt
@@ -235,33 +333,31 @@ class AiClinicalApplier(private val repository: WardRepository) {
                 }
             }
 
-            // Vitals with exact recorded time
-            u.vitals?.let { v ->
-                if (v.bpSystolic != null || v.heartRate != null || v.spo2 != null || v.temperature != null || v.rbs != null || v.respiratoryRate != null || v.gcs != null) {
-                    val recAt = ClinicalTimeUtils.parseClinicalTime(v.recordedTime, now) ?: now
-                    repository.recordVitalSign(
-                        VitalSignEntity(
-                            patientId = patient.id,
-                            recordedAt = recAt,
-                            bpSystolic = v.bpSystolic,
-                            bpDiastolic = v.bpDiastolic,
-                            heartRate = v.heartRate,
-                            spo2 = v.spo2,
-                            oxygenSupport = OxygenSupport.fromFlexible(v.oxygenSupport),
-                            oxygenLiters = v.oxygenLiters,
-                            temperature = v.temperature,
-                            respiratoryRate = v.respiratoryRate,
-                            rbs = v.rbs,
-                            gcs = v.gcs ?: 15,
-                            avpu = AvpuStatus.fromFlexible(v.avpu),
-                            painScore = v.painScore,
-                            urineOutputNote = v.urineOutputNote.orEmpty(),
-                            notes = v.notes.orEmpty(),
-                            isPaperCharted = sourceLabel == "AI Paper Scan"
-                        )
+            // Vitals — supports BOTH single `vitals` AND multiple readings in `vitalsList`!
+            for (v in u.allVitals()) {
+                val recAt = ClinicalTimeUtils.parseClinicalTime(v.recordedTime, now) ?: now
+                repository.recordVitalSign(
+                    VitalSignEntity(
+                        patientId = patient.id,
+                        recordedAt = recAt,
+                        bpSystolic = v.bpSystolic,
+                        bpDiastolic = v.bpDiastolic,
+                        heartRate = v.heartRate,
+                        spo2 = v.spo2,
+                        oxygenSupport = OxygenSupport.fromFlexible(v.oxygenSupport),
+                        oxygenLiters = v.oxygenLiters,
+                        temperature = v.temperature,
+                        respiratoryRate = v.respiratoryRate,
+                        rbs = v.rbs,
+                        gcs = v.gcs ?: 15,
+                        avpu = AvpuStatus.fromFlexible(v.avpu),
+                        painScore = v.painScore,
+                        urineOutputNote = v.urineOutputNote.orEmpty(),
+                        notes = v.notes.orEmpty(),
+                        isPaperCharted = sourceLabel == "AI Paper Scan"
                     )
-                    vitalsAdded++
-                }
+                )
+                vitalsAdded++
             }
 
             // Medications (Drug Sheet / Once Sheet) with exact given/ordered time
@@ -379,6 +475,23 @@ class AiClinicalApplier(private val repository: WardRepository) {
             eventsAdded = eventsAdded,
             tasksAdded = tasksAdded
         )
+    }
+
+    private fun normalizeBloodGroupRh(raw: String?): String? {
+        val clean = raw?.trim()?.uppercase()?.replace(" ", "")?.replace("POSITIVE", "+")
+            ?.replace("POS", "+")?.replace("+VE", "+")
+            ?.replace("NEGATIVE", "-")?.replace("NEG", "-")?.replace("-VE", "-")
+            ?.replace("موجب", "+")?.replace("سالب", "-")
+            ?: return null
+        return clean.takeIf { it.isNotBlank() }
+    }
+
+    private fun buildObSummaryIfNumbers(g: Int?, nvd: Int?, cs: Int?, ab: Int?): String? {
+        if ((g ?: 0) <= 0 && (nvd ?: 0) <= 0 && (cs ?: 0) <= 0 && (ab ?: 0) <= 0) return null
+        val p = (nvd ?: 0) + (cs ?: 0)
+        val abVal = ab ?: 0
+        val csPart = if ((cs ?: 0) > 0) " (${cs} C/S)" else ""
+        return "G${g ?: (p + abVal + 1)} P$p+$abVal$csPart"
     }
 
     private fun mergeUniqueText(existing: String, incoming: String?): String {

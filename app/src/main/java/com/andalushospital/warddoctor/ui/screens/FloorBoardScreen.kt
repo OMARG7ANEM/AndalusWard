@@ -854,8 +854,8 @@ private fun PatientFloorCard(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // 1. SLEEK SEMANTIC ALERT CALLOUT (Calm dark/light harmonized crimson — ZERO garish neon box!)
             if (isVitalRedAlert) {
@@ -866,23 +866,23 @@ private fun PatientFloorCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Box(
                             modifier = Modifier
                                 .width(4.dp)
-                                .height(20.dp)
+                                .height(18.dp)
                                 .clip(CircleShape)
                                 .background(ClinicalPalette.criticalAccent)
                         )
-                        Icon(Icons.Rounded.Warning, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Warning, contentDescription = null, modifier = Modifier.size(15.dp))
                         Text(
                             text = "${alertReport.triggeredFlags.joinToString(" • ")} — Notify Dr",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 2,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -893,14 +893,14 @@ private fun PatientFloorCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 // Expressive Rounded Room Anchor Tile
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(width = 58.dp, height = 58.dp)
-                        .clip(RoundedCornerShape(18.dp))
+                        .size(width = 56.dp, height = 56.dp)
+                        .clip(RoundedCornerShape(16.dp))
                         .background(acBg)
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -918,14 +918,15 @@ private fun PatientFloorCard(
                             },
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = acFg.copy(alpha = 0.9f)
+                            color = acFg.copy(alpha = 0.9f),
+                            maxLines = 1
                         )
                     }
                 }
 
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     // Patient Name + Age/Sex
                     Row(
@@ -950,14 +951,16 @@ private fun PatientFloorCard(
                         }
                     }
 
-                    // Diagnosis
+                    // Diagnosis (consistently aligned with card reading edge even when English inside RTL!)
                     if (p.primaryDiagnosis.isNotBlank()) {
                         Text(
                             text = p.primaryDiagnosis,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Start,
                             maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
 
@@ -977,7 +980,7 @@ private fun PatientFloorCard(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.padding(top = 2.dp)
+                            modifier = Modifier.padding(top = 1.dp)
                         ) {
                             Icon(
                                 Icons.Rounded.Badge,
@@ -1025,8 +1028,8 @@ private fun PatientFloorCard(
                 p.bloodGroupRh.isNotBlank() || obSummaryPill != null || hasObAlert
             if (hasFlags) {
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     if (isRhNeg) {
                         ClinicalPill(
@@ -1152,7 +1155,7 @@ private fun PatientFloorCard(
                 }
             }
 
-            // 5. CALM LATEST EVENT PREVIEW (Subtle dot indicator — never garish pastel wash!)
+            // 5. SLEEK 1-LINE LATEST EVENT PREVIEW (Keeps 2+ patient cards visible without truncation clutter!)
             val ev = chart.latestEvent
             if (ev != null) {
                 val dotColor = when (ev.severity.name) {
@@ -1162,17 +1165,16 @@ private fun PatientFloorCard(
                 }
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .padding(top = 5.dp)
                                 .size(7.dp)
                                 .clip(CircleShape)
                                 .background(dotColor)
@@ -1183,8 +1185,10 @@ private fun PatientFloorCard(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Start,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth()
                             )
                             val detailLine = ev.doctorResponse.ifBlank { ev.details }
                             if (detailLine.isNotBlank()) {
@@ -1192,8 +1196,10 @@ private fun PatientFloorCard(
                                     text = detailLine,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Start,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                         }

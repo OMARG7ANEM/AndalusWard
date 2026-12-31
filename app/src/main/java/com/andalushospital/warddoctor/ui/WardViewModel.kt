@@ -7,9 +7,13 @@ import androidx.lifecycle.viewModelScope
 import com.andalushospital.warddoctor.ai.AiApplySummary
 import com.andalushospital.warddoctor.ai.AiClinicalApplier
 import com.andalushospital.warddoctor.ai.AiExtractionResult
+import com.andalushospital.warddoctor.ai.AiProvider
 import com.andalushospital.warddoctor.ai.AiRoomUpdate
+import com.andalushospital.warddoctor.ai.AiStreamProgress
+import com.andalushospital.warddoctor.ai.ClinicalAiRouter
 import com.andalushospital.warddoctor.ai.GeminiClinicalService
 import com.andalushospital.warddoctor.ai.ImagePrepHelper
+import com.andalushospital.warddoctor.ai.ProviderSlotConfig
 import com.andalushospital.warddoctor.data.db.AndalusDatabase
 import com.andalushospital.warddoctor.data.entity.ClinicalEventEntity
 import com.andalushospital.warddoctor.data.entity.ClinicalOrderEntity
@@ -44,18 +48,32 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 data class AiUiState(
     val isLoading: Boolean = false,
+    val isTestingConnection: Boolean = false,
     val loadingLabel: String = "",
+    val activeProvider: AiProvider = AiProvider.GROQ,
+    val activeModelLabel: String = "",
+    val thinkingText: String = "",
+    val stepLog: List<String> = emptyList(),
+    val outputChars: Int = 0,
+    val lastDurationSec: Double? = null,
+    val lastUsedProvider: AiProvider? = null,
+    val lastUsedModel: String = "",
+    val canRetryLastRequest: Boolean = false,
     val error: String? = null,
+    val technicalErrorLog: String? = null,
     val extractionResult: AiExtractionResult? = null,
     val residentScheduleResult: com.andalushospital.warddoctor.ai.AiResidentScheduleResult? = null,
     val lastApplySummary: AiApplySummary? = null,
     val testResult: String? = null,
     val availableModels: List<String> = emptyList(),
+    val availableModelsByProvider: Map<AiProvider, List<String>> = emptyMap(),
+    val providerTestStatus: Map<AiProvider, String> = emptyMap(),
     val polishedSbar: String? = null
 )
 
@@ -64,9 +82,11 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
     private val db = AndalusDatabase.getInstance(application)
     val repository = WardRepository(db)
     val preferences = WardPreferences(application)
-    private val geminiService = GeminiClinicalService()
+    private val aiRouter = ClinicalAiRouter()
+    private val geminiService: GeminiClinicalService get() = aiRouter.geminiService
     private val aiApplier = AiClinicalApplier(repository)
     private var activeAiJob: Job? = null
+    private var lastAiRetryRunner: ((AiProvider?) -> Unit)? = null
 
     val sessionPrefs: StateFlow<WardSessionPrefs> = preferences.sessionFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, WardSessionPrefs())
@@ -237,11 +257,42 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { preferences.setDoctorName(name) }
     }
 
-    fun saveGeminiConfig(apiKey: String, model: String) {
+    fun saveProviderConfig(
+        provider: AiProvider,
+        apiKey: String,
+        model: String,
+        baseUrl: String = "",
+        makeActive: Boolean = true
+    ) {
         viewModelScope.launch {
-            preferences.setGeminiConfig(apiKey, model)
-            showMessage("AI settings saved")
+            preferences.setProviderConfig(provider, apiKey, model, baseUrl, makeActive)
+            val ar = sessionPrefs.value.appLanguage != "en"
+            showMessage(
+                if (ar) "تم حفظ إعدادات ${provider.shortName} بنجاح ✓"
+                else "${provider.shortName} AI settings saved ✓"
+            )
         }
+    }
+
+    fun setActiveAiProvider(provider: AiProvider) {
+        viewModelScope.launch {
+            preferences.setActiveAiProvider(provider)
+            val ar = sessionPrefs.value.appLanguage != "en"
+            showMessage(
+                if (ar) "المزوّد النشط الآن: ${provider.shortName}"
+                else "Active AI provider: ${provider.shortName}"
+            )
+        }
+    }
+
+    fun setAutoFailoverEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setAutoFailoverEnabled(enabled)
+        }
+    }
+
+    fun saveGeminiConfig(apiKey: String, model: String) {
+        saveProviderConfig(AiProvider.GEMINI, apiKey, model, makeActive = true)
     }
 
     fun saveVitalThresholds(thresholds: com.andalushospital.warddoctor.domain.VitalAlertThresholds) {
@@ -457,220 +508,427 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelAiRequest() {
         activeAiJob?.cancel()
         activeAiJob = null
-        _aiState.value = _aiState.value.copy(
-            isLoading = false,
-            loadingLabel = ""
-        )
-    }
-
-    fun fetchAvailableGeminiModels(apiKey: String) {
-        activeAiJob?.cancel()
-        activeAiJob = viewModelScope.launch {
-            _aiState.value = _aiState.value.copy(
-                isLoading = true,
-                loadingLabel = "Fetching models enabled on your key...",
-                error = null
-            )
-            val result = geminiService.listAvailableModels(apiKey)
-            result.fold(
-                onSuccess = { models ->
-                    _aiState.value = _aiState.value.copy(
-                        isLoading = false,
-                        availableModels = models,
-                        testResult = if (models.isNotEmpty()) "Found ${models.size} Gemini model(s) on your key" else null,
-                        error = if (models.isEmpty()) "No generateContent Gemini models returned." else null
-                    )
-                },
-                onFailure = { e ->
-                    _aiState.value = _aiState.value.copy(isLoading = false, error = e.message ?: "Could not fetch models")
-                }
+        _aiState.update {
+            it.copy(
+                isLoading = false,
+                isTestingConnection = false,
+                loadingLabel = "",
+                stepLog = it.stepLog + "⏹ تم إيقاف الطلب بواسطة الطبيب."
             )
         }
     }
 
-    fun testGeminiConnection(apiKey: String, model: String) {
+    private fun handleStreamProgress(progress: AiStreamProgress) {
+        _aiState.update { cur ->
+            val updatedSteps = if (!progress.stepLogEntry.isNullOrBlank()) {
+                (cur.stepLog + progress.stepLogEntry).takeLast(24)
+            } else {
+                cur.stepLog
+            }
+            val updatedThinking = if (!progress.thinkingDelta.isNullOrEmpty()) {
+                val combined = cur.thinkingText + progress.thinkingDelta
+                if (combined.length > 12_000) combined.takeLast(12_000) else combined
+            } else {
+                cur.thinkingText
+            }
+            cur.copy(
+                loadingLabel = progress.statusLabel,
+                activeProvider = progress.provider,
+                activeModelLabel = progress.model,
+                thinkingText = updatedThinking,
+                stepLog = updatedSteps,
+                outputChars = maxOf(cur.outputChars, progress.outputChars)
+            )
+        }
+    }
+
+    fun retryLastAiWithProvider(provider: AiProvider? = null) {
+        lastAiRetryRunner?.invoke(provider)
+    }
+
+    fun fetchProviderModels(provider: AiProvider, apiKey: String, baseUrl: String = "") {
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
-            _aiState.value = _aiState.value.copy(isLoading = true, loadingLabel = "Testing Gemini API...", error = null, testResult = null)
-            val result = geminiService.testConnection(apiKey, model)
+            val slot = ProviderSlotConfig(provider, apiKey, provider.defaultVisionModel, baseUrl)
+            _aiState.update {
+                it.copy(
+                    isLoading = true,
+                    isTestingConnection = true,
+                    activeProvider = provider,
+                    loadingLabel = "جاري جلب الموديلات المتاحة على ${provider.shortName}...",
+                    stepLog = listOf("🔍 جاري جلب قائمة موديلات ${provider.shortName}..."),
+                    error = null
+                )
+            }
+            val result = aiRouter.listModels(slot)
             result.fold(
-                onSuccess = { msg ->
-                    val slowHint = if ("hydrogen" in model.lowercase() || "pro" in model.lowercase()) {
-                        " (Note: Flash is much faster for Paper Scan)"
-                    } else ""
-                    _aiState.value = _aiState.value.copy(isLoading = false, testResult = "$msg$slowHint", error = null)
+                onSuccess = { models ->
+                    val statusMsg = if (models.isNotEmpty()) {
+                        "تم العثور على ${models.size} موديل على ${provider.shortName} ✓"
+                    } else null
+                    _aiState.update { cur ->
+                        cur.copy(
+                            isLoading = false,
+                            isTestingConnection = false,
+                            availableModels = if (provider == AiProvider.GEMINI) models else cur.availableModels,
+                            availableModelsByProvider = cur.availableModelsByProvider + (provider to models),
+                            providerTestStatus = if (statusMsg != null) cur.providerTestStatus + (provider to statusMsg) else cur.providerTestStatus,
+                            testResult = statusMsg,
+                            stepLog = cur.stepLog + (statusMsg ?: "لم ترجع قائمة موديلات."),
+                            error = if (models.isEmpty()) "لم يتم إرجاع موديلات متاحة لهذا المفتاح." else null
+                        )
+                    }
                 },
                 onFailure = { e ->
-                    val errText = e.message.orEmpty()
-                    val isAuthOrOffline = errText.contains("(401)") ||
-                        errText.contains("(403)") ||
-                        errText.contains("Unable to resolve host", ignoreCase = true) ||
-                        errText.contains("Failed to connect", ignoreCase = true)
-                    if (!isAuthOrOffline) {
-                        _aiState.value = _aiState.value.copy(loadingLabel = "Testing fast Flash model...")
-                        val modelsRes = geminiService.listAvailableModels(apiKey)
-                        val discovered = modelsRes.getOrNull().orEmpty()
-                        val best = GeminiClinicalService.pickFastFallbackModel(discovered, model)
-                        if (best != null) {
-                            val retry = geminiService.testConnection(apiKey, best)
-                            retry.fold(
-                                onSuccess = { okMsg ->
-                                    preferences.setGeminiConfig(apiKey, best)
-                                    _aiState.value = _aiState.value.copy(
-                                        isLoading = false,
-                                        availableModels = discovered,
-                                        testResult = "Auto-switched to fast $best • $okMsg",
-                                        error = null
-                                    )
-                                    return@launch
-                                },
-                                onFailure = { /* fall through to show error */ }
-                            )
-                        }
-                        _aiState.value = _aiState.value.copy(
+                    _aiState.update { cur ->
+                        cur.copy(
                             isLoading = false,
-                            availableModels = discovered,
-                            error = e.message ?: "Connection failed",
-                            testResult = null
+                            isTestingConnection = false,
+                            error = e.message ?: "تعذر جلب الموديلات",
+                            stepLog = cur.stepLog + "✗ ${e.message.orEmpty().take(120)}"
                         )
-                    } else {
-                        _aiState.value = _aiState.value.copy(isLoading = false, error = e.message ?: "Connection failed", testResult = null)
                     }
                 }
             )
         }
     }
 
-    fun scanHandwrittenSheetUris(
-        uris: List<Uri>,
-        focusRoomNumber: Int? = null,
-        doctorNote: String = ""
+    fun fetchAvailableGeminiModels(apiKey: String) {
+        fetchProviderModels(AiProvider.GEMINI, apiKey)
+    }
+
+    fun testProviderConnection(
+        provider: AiProvider,
+        apiKey: String,
+        model: String,
+        baseUrl: String = ""
     ) {
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
-            val prefs = sessionPrefs.value
-            _aiState.value = _aiState.value.copy(
-                isLoading = true,
-                loadingLabel = "Reading ${uris.size} handwritten sheet page(s) with precision OCR...",
-                error = null,
-                extractionResult = null,
-                lastApplySummary = null
+            val slot = ProviderSlotConfig(provider, apiKey, model, baseUrl)
+            _aiState.update {
+                it.copy(
+                    isLoading = true,
+                    isTestingConnection = true,
+                    activeProvider = provider,
+                    activeModelLabel = slot.effectiveModel,
+                    loadingLabel = "اختبار سريع لـ ${provider.shortName}...",
+                    stepLog = listOf("⚡ اختبار الاتصال بـ ${provider.shortName} (${slot.effectiveModel})..."),
+                    thinkingText = "",
+                    error = null,
+                    testResult = null
+                )
+            }
+            val result = aiRouter.testConnection(slot) { step ->
+                _aiState.update { cur -> cur.copy(loadingLabel = step, stepLog = cur.stepLog + step) }
+            }
+            result.fold(
+                onSuccess = { (msg, switchedModel) ->
+                    if (!switchedModel.isNullOrBlank()) {
+                        preferences.setProviderConfig(provider, apiKey, switchedModel, baseUrl, makeActive = true)
+                    } else {
+                        preferences.setProviderConfig(provider, apiKey, slot.effectiveModel, baseUrl, makeActive = true)
+                    }
+                    _aiState.update { cur ->
+                        cur.copy(
+                            isLoading = false,
+                            isTestingConnection = false,
+                            testResult = msg,
+                            providerTestStatus = cur.providerTestStatus + (provider to msg),
+                            stepLog = cur.stepLog + "✓ $msg",
+                            error = null,
+                            technicalErrorLog = null
+                        )
+                    }
+                },
+                onFailure = { e ->
+                    val errText = e.message ?: "فشل الاتصال"
+                    _aiState.update { cur ->
+                        cur.copy(
+                            isLoading = false,
+                            isTestingConnection = false,
+                            error = errText,
+                            technicalErrorLog = buildSafeDiagnosticLog(e, provider, slot.effectiveModel, cur.stepLog),
+                            testResult = null,
+                            stepLog = cur.stepLog + "✗ $errText"
+                        )
+                    }
+                }
             )
+        }
+    }
+
+    private fun buildSafeDiagnosticLog(
+        e: Throwable,
+        provider: AiProvider,
+        model: String,
+        steps: List<String>
+    ): String {
+        val raw = if (e is com.andalushospital.warddoctor.ai.AiDiagnosticException) {
+            e.technicalReport
+        } else {
+            buildString {
+                append("${e.javaClass.simpleName}: ${e.message.orEmpty()}")
+                e.cause?.let { c -> append("\nCause: ${c.javaClass.simpleName}: ${c.message.orEmpty()}") }
+            }
+        }
+        val combined = buildString {
+            appendLine("=== Andalus Ward v1.3.0 AI Diagnostic ===")
+            appendLine("Provider: ${provider.shortName} | Model: $model")
+            appendLine("Steps:")
+            steps.forEach { appendLine("  - $it") }
+            appendLine("Error Detail:")
+            appendLine(raw)
+        }
+        // Double-safety redaction: never include anything resembling an API key
+        return combined
+            .replace(Regex("(AIza[0-9A-Za-z_\\-]{10,})"), "[REDACTED_KEY]")
+            .replace(Regex("(gsk_[0-9A-Za-z_\\-]{10,})"), "[REDACTED_KEY]")
+            .replace(Regex("(sk-[0-9A-Za-z_\\-]{10,})"), "[REDACTED_KEY]")
+            .replace(Regex("(AQ\\.[0-9A-Za-z_\\-.]{10,})"), "[REDACTED_KEY]")
+    }
+
+    private suspend fun persistWorkingGeminiModelIfNeeded(
+        usedProvider: AiProvider,
+        usedModel: String,
+        prefs: WardSessionPrefs
+    ) {
+        if (usedProvider == AiProvider.GEMINI && usedModel.isNotBlank() && usedModel != prefs.geminiModel && prefs.geminiApiKey.isNotBlank()) {
+            preferences.setProviderConfig(
+                provider = AiProvider.GEMINI,
+                apiKey = prefs.geminiApiKey,
+                model = usedModel,
+                makeActive = prefs.effectiveActiveProvider == AiProvider.GEMINI
+            )
+        }
+    }
+
+    fun testGeminiConnection(apiKey: String, model: String) {
+        testProviderConnection(AiProvider.GEMINI, apiKey, model)
+    }
+
+    fun scanHandwrittenSheetUris(
+        uris: List<Uri>,
+        focusRoomNumber: Int? = null,
+        doctorNote: String = "",
+        preferredProviderOverride: AiProvider? = null
+    ) {
+        lastAiRetryRunner = { overrideProv ->
+            scanHandwrittenSheetUris(uris, focusRoomNumber, doctorNote, overrideProv)
+        }
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
+            val prefs = sessionPrefs.value
+            val startProv = preferredProviderOverride ?: prefs.effectiveActiveProvider
+            _aiState.update {
+                it.copy(
+                    isLoading = true,
+                    isTestingConnection = false,
+                    activeProvider = startProv,
+                    activeModelLabel = prefs.slotFor(startProv).effectiveModel,
+                    loadingLabel = "جاري تجهيز ${uris.size} صفحة للقراءة الطبية...",
+                    thinkingText = "",
+                    stepLog = listOf("📷 تحضير ${uris.size} صورة بوضوح عالٍ"),
+                    outputChars = 0,
+                    lastDurationSec = null,
+                    canRetryLastRequest = true,
+                    error = null,
+                    technicalErrorLog = null,
+                    extractionResult = null,
+                    lastApplySummary = null
+                )
+            }
             val jpegList = withContext(Dispatchers.IO) {
                 uris.mapNotNull { ImagePrepHelper.uriToHighClarityJpeg(getApplication(), it) }
             }
             if (jpegList.isEmpty()) {
-                _aiState.value = _aiState.value.copy(isLoading = false, error = "Could not load selected image(s).")
-                return@launch
-            }
-            val floor = activeFloor.value
-            val allFloors = floors.value
-            val activeCharts = activeFloorCharts.value
-            var fallbackUsed: String? = null
-
-            val result = geminiService.analyzeHandwrittenSheets(
-                apiKey = prefs.geminiApiKey,
-                model = prefs.geminiModel,
-                jpegPages = jpegList,
-                activeFloor = floor,
-                allFloors = allFloors,
-                activeCharts = activeCharts,
-                focusRoomNumber = focusRoomNumber,
-                doctorContextNote = doctorNote,
-                availableModels = _aiState.value.availableModels,
-                onFallbackModel = { fast ->
-                    fallbackUsed = fast
-                    _aiState.value = _aiState.value.copy(
-                        loadingLabel = "Primary model was slow — retrying quickly with $fast..."
+                _aiState.update {
+                    it.copy(
+                        isLoading = false,
+                        error = "تعذر قراءة الصورة المختارة — جرب اختيار صورة أخرى.",
+                        technicalErrorLog = "ImagePrepHelper.uriToHighClarityJpeg returned empty for ${uris.size} URI(s).",
+                        stepLog = it.stepLog + "✗ تعذر فك تشفير الصورة."
                     )
                 }
+                return@launch
+            }
+            val result = aiRouter.analyzeHandwrittenSheets(
+                prefs = prefs,
+                jpegPages = jpegList,
+                activeFloor = activeFloor.value,
+                allFloors = floors.value,
+                activeCharts = activeFloorCharts.value,
+                focusRoomNumber = focusRoomNumber,
+                doctorNote = doctorNote,
+                cachedGeminiModels = _aiState.value.availableModels,
+                preferredProviderOverride = preferredProviderOverride,
+                onProgress = ::handleStreamProgress
             )
             result.fold(
-                onSuccess = { extracted ->
-                    fallbackUsed?.let { fast -> preferences.setGeminiConfig(prefs.geminiApiKey, fast) }
-                    _aiState.value = _aiState.value.copy(isLoading = false, extractionResult = extracted, error = null)
+                onSuccess = { outcome ->
+                    persistWorkingGeminiModelIfNeeded(outcome.usedProvider, outcome.usedModel, prefs)
+                    _aiState.update { cur ->
+                        cur.copy(
+                            isLoading = false,
+                            extractionResult = outcome.data,
+                            lastDurationSec = outcome.durationSec,
+                            lastUsedProvider = outcome.usedProvider,
+                            lastUsedModel = outcome.usedModel,
+                            thinkingText = cur.thinkingText.ifBlank { outcome.thinkingSummary },
+                            error = null,
+                            technicalErrorLog = null
+                        )
+                    }
                 },
                 onFailure = { e ->
-                    _aiState.value = _aiState.value.copy(isLoading = false, error = e.message ?: "OCR analysis failed")
+                    _aiState.update { cur ->
+                        cur.copy(
+                            isLoading = false,
+                            error = e.message ?: "تعذر تحليل الورقة",
+                            technicalErrorLog = buildSafeDiagnosticLog(e, cur.activeProvider, cur.activeModelLabel, cur.stepLog)
+                        )
+                    }
                 }
             )
         }
     }
 
-    fun processVoiceDictation(audioBytes: ByteArray, focusRoomNumber: Int? = null) {
+    fun processVoiceDictation(
+        audioBytes: ByteArray,
+        focusRoomNumber: Int? = null,
+        preferredProviderOverride: AiProvider? = null
+    ) {
+        lastAiRetryRunner = { overrideProv ->
+            processVoiceDictation(audioBytes, focusRoomNumber, overrideProv)
+        }
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
             val prefs = sessionPrefs.value
-            _aiState.value = _aiState.value.copy(
-                isLoading = true,
-                loadingLabel = "Transcribing Arabic/English voice note & extracting clinical orders...",
-                error = null,
-                extractionResult = null,
-                lastApplySummary = null
-            )
-            val floor = activeFloor.value
-            val allFloors = floors.value
-            val activeCharts = activeFloorCharts.value
-
-            val result = geminiService.analyzeVoiceDictation(
-                apiKey = prefs.geminiApiKey,
-                model = prefs.geminiModel,
+            val startProv = preferredProviderOverride ?: prefs.effectiveActiveProvider
+            _aiState.update {
+                it.copy(
+                    isLoading = true,
+                    isTestingConnection = false,
+                    activeProvider = startProv,
+                    activeModelLabel = prefs.slotFor(startProv).effectiveModel,
+                    loadingLabel = "جاري تفريغ الصوت المصري واستخراج الأوامر الطبية...",
+                    thinkingText = "",
+                    stepLog = emptyList(),
+                    outputChars = 0,
+                    lastDurationSec = null,
+                    canRetryLastRequest = true,
+                    error = null,
+                    technicalErrorLog = null,
+                    extractionResult = null,
+                    lastApplySummary = null
+                )
+            }
+            val result = aiRouter.analyzeVoiceDictation(
+                prefs = prefs,
                 audioBytes = audioBytes,
                 mimeType = "audio/mp4",
-                activeFloor = floor,
-                allFloors = allFloors,
-                activeCharts = activeCharts,
+                activeFloor = activeFloor.value,
+                allFloors = floors.value,
+                activeCharts = activeFloorCharts.value,
                 focusRoomNumber = focusRoomNumber,
-                availableModels = _aiState.value.availableModels,
-                onFallbackModel = { fast ->
-                    _aiState.value = _aiState.value.copy(loadingLabel = "Switching to fast $fast...")
-                }
+                cachedGeminiModels = _aiState.value.availableModels,
+                preferredProviderOverride = preferredProviderOverride,
+                onProgress = ::handleStreamProgress
             )
             result.fold(
-                onSuccess = { extracted ->
-                    _aiState.value = _aiState.value.copy(isLoading = false, extractionResult = extracted, error = null)
+                onSuccess = { outcome ->
+                    persistWorkingGeminiModelIfNeeded(outcome.usedProvider, outcome.usedModel, prefs)
+                    _aiState.update { cur ->
+                        cur.copy(
+                            isLoading = false,
+                            extractionResult = outcome.data,
+                            lastDurationSec = outcome.durationSec,
+                            lastUsedProvider = outcome.usedProvider,
+                            lastUsedModel = outcome.usedModel,
+                            thinkingText = cur.thinkingText.ifBlank { outcome.thinkingSummary },
+                            error = null,
+                            technicalErrorLog = null
+                        )
+                    }
                 },
                 onFailure = { e ->
-                    _aiState.value = _aiState.value.copy(isLoading = false, error = e.message ?: "Voice processing failed")
+                    _aiState.update { cur ->
+                        cur.copy(
+                            isLoading = false,
+                            error = e.message ?: "تعذر معالجة الصوت",
+                            technicalErrorLog = buildSafeDiagnosticLog(e, cur.activeProvider, cur.activeModelLabel, cur.stepLog)
+                        )
+                    }
                 }
             )
         }
     }
 
-    fun processClinicalTextNote(text: String, focusRoomNumber: Int? = null) {
+    fun processClinicalTextNote(
+        text: String,
+        focusRoomNumber: Int? = null,
+        preferredProviderOverride: AiProvider? = null
+    ) {
+        lastAiRetryRunner = { overrideProv ->
+            processClinicalTextNote(text, focusRoomNumber, overrideProv)
+        }
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
             val prefs = sessionPrefs.value
-            _aiState.value = _aiState.value.copy(
-                isLoading = true,
-                loadingLabel = "Parsing clinical handover text into structured room charts...",
-                error = null,
-                extractionResult = null,
-                lastApplySummary = null
-            )
-            val floor = activeFloor.value
-            val allFloors = floors.value
-            val activeCharts = activeFloorCharts.value
-
-            val result = geminiService.analyzeClinicalText(
-                apiKey = prefs.geminiApiKey,
-                model = prefs.geminiModel,
+            val startProv = preferredProviderOverride ?: prefs.effectiveActiveProvider
+            _aiState.update {
+                it.copy(
+                    isLoading = true,
+                    isTestingConnection = false,
+                    activeProvider = startProv,
+                    activeModelLabel = prefs.slotFor(startProv).effectiveModel,
+                    loadingLabel = "جاري تحليل الملاحظات وتنظيمها على الغرف...",
+                    thinkingText = "",
+                    stepLog = emptyList(),
+                    outputChars = 0,
+                    lastDurationSec = null,
+                    canRetryLastRequest = true,
+                    error = null,
+                    technicalErrorLog = null,
+                    extractionResult = null,
+                    lastApplySummary = null
+                )
+            }
+            val result = aiRouter.analyzeClinicalText(
+                prefs = prefs,
                 rawText = text,
-                activeFloor = floor,
-                allFloors = allFloors,
-                activeCharts = activeCharts,
+                activeFloor = activeFloor.value,
+                allFloors = floors.value,
+                activeCharts = activeFloorCharts.value,
                 focusRoomNumber = focusRoomNumber,
-                availableModels = _aiState.value.availableModels,
-                onFallbackModel = { fast ->
-                    _aiState.value = _aiState.value.copy(loadingLabel = "Switching to fast $fast...")
-                }
+                cachedGeminiModels = _aiState.value.availableModels,
+                preferredProviderOverride = preferredProviderOverride,
+                onProgress = ::handleStreamProgress
             )
             result.fold(
-                onSuccess = { extracted ->
-                    _aiState.value = _aiState.value.copy(isLoading = false, extractionResult = extracted, error = null)
+                onSuccess = { outcome ->
+                    persistWorkingGeminiModelIfNeeded(outcome.usedProvider, outcome.usedModel, prefs)
+                    _aiState.update { cur ->
+                        cur.copy(
+                            isLoading = false,
+                            extractionResult = outcome.data,
+                            lastDurationSec = outcome.durationSec,
+                            lastUsedProvider = outcome.usedProvider,
+                            lastUsedModel = outcome.usedModel,
+                            thinkingText = cur.thinkingText.ifBlank { outcome.thinkingSummary },
+                            error = null,
+                            technicalErrorLog = null
+                        )
+                    }
                 },
                 onFailure = { e ->
-                    _aiState.value = _aiState.value.copy(isLoading = false, error = e.message ?: "Text parsing failed")
+                    _aiState.update { cur ->
+                        cur.copy(
+                            isLoading = false,
+                            error = e.message ?: "تعذر تحليل النص",
+                            technicalErrorLog = buildSafeDiagnosticLog(e, cur.activeProvider, cur.activeModelLabel, cur.stepLog)
+                        )
+                    }
                 }
             )
         }
@@ -689,11 +947,14 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                 allFloors = floors.value,
                 sourceLabel = sourceLabel
             )
-            _aiState.value = _aiState.value.copy(
-                extractionResult = null,
-                lastApplySummary = summary,
-                error = null
-            )
+            _aiState.update {
+                it.copy(
+                    extractionResult = null,
+                    lastApplySummary = summary,
+                    error = null,
+                    technicalErrorLog = null
+                )
+            }
             val extras = buildList {
                 if (summary.vitalsAdded > 0) add("${summary.vitalsAdded} vitals")
                 if (summary.medsAdded > 0) add("${summary.medsAdded} meds")
@@ -712,25 +973,69 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         activeAiJob = viewModelScope.launch {
             val prefs = sessionPrefs.value
             val raw = buildCurrentSbarHandover()
-            _aiState.value = _aiState.value.copy(isLoading = true, loadingLabel = "Polishing SBAR handover...", error = null)
-            val result = geminiService.polishSbarHandover(prefs.geminiApiKey, prefs.geminiModel, raw)
+            _aiState.update {
+                it.copy(
+                    isLoading = true,
+                    isTestingConnection = false,
+                    activeProvider = prefs.effectiveActiveProvider,
+                    activeModelLabel = prefs.activeSlot.effectiveModel,
+                    loadingLabel = "جاري تحسين تنسيق تقرير التسليم SBAR...",
+                    thinkingText = "",
+                    stepLog = emptyList(),
+                    error = null,
+                    technicalErrorLog = null
+                )
+            }
+            val result = aiRouter.polishSbarHandover(
+                prefs = prefs,
+                rawSbar = raw,
+                cachedGeminiModels = _aiState.value.availableModels,
+                onProgress = ::handleStreamProgress
+            )
             result.fold(
-                onSuccess = { polished ->
-                    _aiState.value = _aiState.value.copy(isLoading = false, polishedSbar = polished)
+                onSuccess = { outcome ->
+                    persistWorkingGeminiModelIfNeeded(outcome.usedProvider, outcome.usedModel, prefs)
+                    _aiState.update { cur ->
+                        cur.copy(
+                            isLoading = false,
+                            polishedSbar = outcome.data,
+                            lastDurationSec = outcome.durationSec,
+                            lastUsedProvider = outcome.usedProvider,
+                            lastUsedModel = outcome.usedModel
+                        )
+                    }
                 },
                 onFailure = { e ->
-                    _aiState.value = _aiState.value.copy(isLoading = false, error = e.message)
+                    _aiState.update { cur ->
+                        cur.copy(
+                            isLoading = false,
+                            error = e.message,
+                            technicalErrorLog = buildSafeDiagnosticLog(e, cur.activeProvider, cur.activeModelLabel, cur.stepLog)
+                        )
+                    }
                 }
             )
         }
     }
 
     fun clearAiReview() {
-        _aiState.value = _aiState.value.copy(extractionResult = null, residentScheduleResult = null, error = null)
+        _aiState.update {
+            it.copy(
+                extractionResult = null,
+                residentScheduleResult = null,
+                error = null,
+                technicalErrorLog = null
+            )
+        }
     }
 
     fun clearPolishedSbar() {
-        _aiState.value = _aiState.value.copy(polishedSbar = null)
+        _aiState.update { it.copy(polishedSbar = null) }
+    }
+
+    /** Test-only helper to preview live expandable thinking UI & organized confirmation box deterministically in screenshot QA. */
+    internal fun previewAiThinkingStateForTest(state: AiUiState) {
+        _aiState.value = state
     }
 
     fun toggleDoctorOnDuty(doctor: DoctorEntity) {
@@ -745,39 +1050,62 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         activeAiJob = viewModelScope.launch {
             val prefs = sessionPrefs.value
             val label = if (defaultRole == com.andalushospital.warddoctor.data.model.DoctorRole.CONSULTANT) {
-                "Reading today's On-Call Consultants schedule..."
+                "جاري قراءة جدول الاستشاريين..."
             } else {
-                "Reading today's On-Call Residents schedule..."
+                "جاري قراءة جدول النواب النبطشيين..."
             }
-            _aiState.value = _aiState.value.copy(
-                isLoading = true,
-                loadingLabel = label,
-                error = null,
-                residentScheduleResult = null
-            )
+            _aiState.update {
+                it.copy(
+                    isLoading = true,
+                    isTestingConnection = false,
+                    activeProvider = prefs.effectiveActiveProvider,
+                    activeModelLabel = prefs.activeSlot.effectiveModel,
+                    loadingLabel = label,
+                    thinkingText = "",
+                    stepLog = listOf("📋 تحضير ${uris.size} صورة للجدول"),
+                    outputChars = 0,
+                    error = null,
+                    technicalErrorLog = null,
+                    residentScheduleResult = null
+                )
+            }
             val jpegList = withContext(Dispatchers.IO) {
                 uris.mapNotNull { ImagePrepHelper.uriToHighClarityJpeg(getApplication(), it) }
             }
             if (jpegList.isEmpty()) {
-                _aiState.value = _aiState.value.copy(isLoading = false, error = "Could not load selected photo.")
+                _aiState.update { it.copy(isLoading = false, error = "تعذر قراءة صورة الجدول.") }
                 return@launch
             }
-            val result = geminiService.scanDoctorsSchedule(
-                apiKey = prefs.geminiApiKey,
-                model = prefs.geminiModel,
+            val result = aiRouter.scanDoctorsSchedule(
+                prefs = prefs,
                 jpegPages = jpegList,
                 defaultRole = defaultRole.name,
-                availableModels = _aiState.value.availableModels,
-                onFallbackModel = { fast ->
-                    _aiState.value = _aiState.value.copy(loadingLabel = "Switching to fast $fast...")
-                }
+                cachedGeminiModels = _aiState.value.availableModels,
+                onProgress = ::handleStreamProgress
             )
             result.fold(
-                onSuccess = { parsed ->
-                    _aiState.value = _aiState.value.copy(isLoading = false, residentScheduleResult = parsed, error = null)
+                onSuccess = { outcome ->
+                    persistWorkingGeminiModelIfNeeded(outcome.usedProvider, outcome.usedModel, prefs)
+                    _aiState.update { cur ->
+                        cur.copy(
+                            isLoading = false,
+                            residentScheduleResult = outcome.data,
+                            lastDurationSec = outcome.durationSec,
+                            lastUsedProvider = outcome.usedProvider,
+                            lastUsedModel = outcome.usedModel,
+                            error = null,
+                            technicalErrorLog = null
+                        )
+                    }
                 },
                 onFailure = { e ->
-                    _aiState.value = _aiState.value.copy(isLoading = false, error = e.message ?: "Schedule scan failed")
+                    _aiState.update { cur ->
+                        cur.copy(
+                            isLoading = false,
+                            error = e.message ?: "تعذر قراءة الجدول",
+                            technicalErrorLog = buildSafeDiagnosticLog(e, cur.activeProvider, cur.activeModelLabel, cur.stepLog)
+                        )
+                    }
                 }
             )
         }

@@ -38,11 +38,29 @@ object ClinicalTimeUtils {
 
     fun formatRelativeAgo(epochMs: Long, nowMs: Long = System.currentTimeMillis()): String {
         val diffMin = ((nowMs - epochMs) / 60_000L).toInt()
-        return when {
-            diffMin < 1 -> "Just now"
-            diffMin < 60 -> "${diffMin}m ago"
-            diffMin < 24 * 60 -> "${diffMin / 60}h ${diffMin % 60}m ago"
-            else -> formatDateTime(epochMs)
+        val ar = com.andalushospital.warddoctor.ui.i18n.L10n.isArabic
+        return if (ar) {
+            when {
+                diffMin < 1 -> "الآن"
+                diffMin < 60 -> "منذ $diffMin د"
+                diffMin < 24 * 60 -> {
+                    val h = diffMin / 60
+                    val m = diffMin % 60
+                    if (m > 0) "منذ ${h} س ${m} د" else "منذ ${h} س"
+                }
+                else -> formatDateTime(epochMs)
+            }
+        } else {
+            when {
+                diffMin < 1 -> "Just now"
+                diffMin < 60 -> "${diffMin}m ago"
+                diffMin < 24 * 60 -> {
+                    val h = diffMin / 60
+                    val m = diffMin % 60
+                    if (m > 0) "${h}h ${m}m ago" else "${h}h ago"
+                }
+                else -> formatDateTime(epochMs)
+            }
         }
     }
 

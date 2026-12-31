@@ -63,11 +63,12 @@ private object Routes {
     const val TODO = "todo"
     const val HANDOVER = "handover"
     const val PATIENT = "patient/{patientId}"
-    const val AI_HUB = "ai?room={roomNumber}"
+    const val AI_HUB = "ai?room={roomNumber}&mode={mode}"
     const val SETTINGS = "settings"
 
     fun patient(id: Long) = "patient/$id"
-    fun ai(roomNumber: Int? = null) = if (roomNumber != null) "ai?room=$roomNumber" else "ai?room=-1"
+    fun ai(roomNumber: Int? = null, mode: Int = 0) =
+        "ai?room=${roomNumber ?: -1}&mode=$mode"
 }
 
 class MainActivity : ComponentActivity() {
@@ -302,7 +303,8 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
                 composable(Routes.HANDOVER) {
                     HandoverAndTeamScreen(
                         viewModel = viewModel,
-                        onOpenAiHub = { navController.navigate(Routes.ai(null)) },
+                        onOpenAiHub = { navController.navigate(Routes.ai(null, mode = 0)) },
+                        onOpenAiPaperScan = { navController.navigate(Routes.ai(null, mode = 1)) },
                         onOpenResidentsSheet = { showOnCallTeamSheet = true },
                         onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                         onOpenCalculators = { showCalculatorsSheet = true }
@@ -329,13 +331,19 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
                         navArgument("roomNumber") {
                             type = NavType.IntType
                             defaultValue = -1
+                        },
+                        navArgument("mode") {
+                            type = NavType.IntType
+                            defaultValue = 0
                         }
                     )
                 ) { entry ->
                     val rawRoom = entry.arguments?.getInt("roomNumber") ?: -1
+                    val initialMode = entry.arguments?.getInt("mode") ?: 0
                     AiAssistantScreen(
                         viewModel = viewModel,
                         focusRoomNumber = rawRoom.takeIf { it > 0 },
+                        initialMode = initialMode,
                         onBack = { navController.popBackStack() },
                         onOpenAiSettings = { navController.navigate(Routes.SETTINGS) }
                     )

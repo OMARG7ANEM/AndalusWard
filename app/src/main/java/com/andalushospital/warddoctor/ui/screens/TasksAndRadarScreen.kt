@@ -78,6 +78,8 @@ fun TasksAndRadarScreen(
 
     var section by remember { mutableIntStateOf(0) } // 0 = Follow-Ups, 1 = Paper Radar, 2 = Pending Orders/Consults
     var showNewTaskDialog by remember { mutableStateOf(false) }
+    var urgentOnly by remember { mutableStateOf(false) }
+    val ar = com.andalushospital.warddoctor.ui.i18n.L10n.isArabic
 
     val openTasks = remember(tasks) { tasks.filter { !it.isCompleted } }
     val completedTasks = remember(tasks) { tasks.filter { it.isCompleted } }
@@ -97,10 +99,14 @@ fun TasksAndRadarScreen(
                 .map { c.patient to it }
         }
     }
-    val missingAdmissionSheets = remember(charts) {
-        charts.filter { !it.patient.admissionSheetWritten || (it.patient.careStatus == CareStatus.POST_OP && !it.patient.postOpDrugSheetDone) }
+    val missingAdmissionPatients = remember(charts) {
+        charts.map { it.patient }.filter { !it.admissionSheetWritten }
     }
-    val totalPaperCount = unchartedPaperMeds.size + unchartedPaperOrders.size + missingAdmissionSheets.size
+    val missingPostOpSheetPatients = remember(charts) {
+        charts.map { it.patient }.filter { it.careStatus == CareStatus.POST_OP && !it.postOpDrugSheetDone }
+    }
+    val totalPaperCount = unchartedPaperMeds.size + unchartedPaperOrders.size +
+        missingAdmissionPatients.size + missingPostOpSheetPatients.size
 
     val pendingOrdersAll = remember(charts) {
         charts.flatMap { c -> c.pendingOrders.map { c.patient to it } }
@@ -160,11 +166,11 @@ fun TasksAndRadarScreen(
         // 3. ROUNDED WORKSPACE SHEET
         ExpressiveWorkspaceSheet(modifier = Modifier.weight(1f)) {
             if (section == 0) {
-                // Clean inline sheet toolbar (No floating FAB covering tasks!)
+                // Balanced toolbar: New Reminder + 1-Tap Urgent Filter / Clear Done
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
+                        .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -184,9 +190,36 @@ fun TasksAndRadarScreen(
                             Text("New Reminder", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                         }
                     }
-                    if (completedTasks.isNotEmpty()) {
-                        TextButton(onClick = { viewModel.clearCompletedTasks() }) {
-                            Text("Clear Done (${completedTasks.size})")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            onClick = { urgentOnly = !urgentOnly },
+                            shape = CircleShape,
+                            color = if (urgentOnly) ClinicalPalette.criticalBg else MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = if (urgentOnly) ClinicalPalette.criticalFg else MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.height(38.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            ) {
+                                Text(
+                                    text = if (urgentOnly) {
+                                        if (ar) "العاجل فقط ✓" else "Urgent Only ✓"
+                                    } else {
+                                        if (ar) "عاجل فقط" else "Urgent Only"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        if (completedTasks.isNotEmpty()) {
+                            TextButton(onClick = { viewModel.clearCompletedTasks() }) {
+                                Text("Clear Done (${completedTasks.size})")
+                            }
                         }
                     }
                 }
@@ -194,15 +227,21 @@ fun TasksAndRadarScreen(
 
             when (section) {
                 0 -> {
-                    if (tasks.isEmpty()) {
+                    val now = System.currentTimeMillis()
+                    val orderedTasks = remember(openTasks, completedTasks, urgentOnly) {
+                        val all = openTasks + completedTasks
+                        if (urgentOnly) all.filter { !it.isCompleted && (it.isUrgent || (it.dueAt != null && it.dueAt < now)) }
+                        else all
+                    }
+                    if (orderedTasks.isEmpty()) {
                         EmptyWardState(
                             icon = Icons.Rounded.CheckCircle,
-                            title = "All Clear on ${activeFloor.title}",
-                            subtitle = "Tap New Reminder to schedule a BP/RBS recheck, OR return, or doctor callback."
+                            title = if (urgentOnly) (if (ar) "لا توجد مهام عاجلة الآن" else "No Urgent Tasks Right Now")
+                            else "All Clear on ${activeFloor.title}",
+                            subtitle = if (urgentOnly) (if (ar) "اضغط «العاجل فقط» لعرض كل المهام." else "Tap Urgent Only to show all tasks.")
+                            else "Tap New Reminder to schedule a BP/RBS recheck, OR return, or doctor callback."
                         )
                     } else {
-                        val now = System.currentTimeMillis()
-                        val orderedTasks = remember(openTasks, completedTasks) { openTasks + completedTasks }
                         LazyColumn(
                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -378,8 +417,7 @@ fun TasksAndRadarScreen(
                                     }
                                 }
                             }
-                            items(missingAdmissionSheets, key = { "chart_${it.patient.id}" }, contentType = { "paper_adm" }) { chart ->
-                                val p = chart.patient
+                            items(missingAdmissionPatients, key = { "adm_${it.id}" }, contentType = { "paper_adm" }) { p ->
                                 Card(
                                     onClick = { onOpenPatient(p.id) },
                                     shape = CardExpressiveShape,
@@ -390,18 +428,54 @@ fun TasksAndRadarScreen(
                                         modifier = Modifier.padding(14.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Rounded.Description, contentDescription = null, tint = ClinicalPalette.watchFg)
-                                        Spacer(Modifier.width(12.dp))
+                                        Checkbox(
+                                            checked = false,
+                                            onCheckedChange = { viewModel.updatePatient(p.copy(admissionSheetWritten = true)) }
+                                        )
                                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Text("Room ${p.roomNumber} • ${p.fullName}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                            if (p.attendingDoctorName.isNotBlank()) {
-                                                Text(p.attendingDoctorName, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                            }
                                             Text(
-                                                if (!p.admissionSheetWritten) "Admission History Sheet not marked written"
-                                                else "Post-Op Drug Sheet not marked transcribed",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = ClinicalPalette.watchFg
+                                                if (ar) "غرفة ${p.roomNumber} • ورقة الدخول (Admission Sheet)"
+                                                else "Room ${p.roomNumber} • Admission History Sheet",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = ClinicalPalette.watchFg,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                if (p.attendingDoctorName.isNotBlank()) "${p.fullName} • ${p.attendingDoctorName}" else p.fullName,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            items(missingPostOpSheetPatients, key = { "postop_${it.id}" }, contentType = { "paper_postop" }) { p ->
+                                Card(
+                                    onClick = { onOpenPatient(p.id) },
+                                    shape = CardExpressiveShape,
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                                    border = BorderStroke(1.dp, ClinicalPalette.watchFg.copy(alpha = 0.35f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Checkbox(
+                                            checked = false,
+                                            onCheckedChange = { viewModel.updatePatient(p.copy(postOpDrugSheetDone = true)) }
+                                        )
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                if (ar) "غرفة ${p.roomNumber} • ورقة علاج ما بعد العملية (Post-Op)"
+                                                else "Room ${p.roomNumber} • Post-Op Drug Sheet",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = ClinicalPalette.watchFg,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                if (p.attendingDoctorName.isNotBlank()) "${p.fullName} • ${p.attendingDoctorName}" else p.fullName,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary
                                             )
                                         }
                                     }

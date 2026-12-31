@@ -72,7 +72,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -83,32 +85,38 @@ import com.andalushospital.warddoctor.ai.ImagePrepHelper
 import com.andalushospital.warddoctor.ai.SafeTakePictureContract
 import com.andalushospital.warddoctor.ai.VoiceRecorderHelper
 import com.andalushospital.warddoctor.ui.WardViewModel
+import com.andalushospital.warddoctor.ui.components.ActiveAiProviderBar
+import com.andalushospital.warddoctor.ui.components.AiActionableErrorCard
 import com.andalushospital.warddoctor.ui.components.ClinicalPill
 import com.andalushospital.warddoctor.ui.components.ExpressiveConnectedToggleRow
 import com.andalushospital.warddoctor.ui.components.ExpressiveTonalIconButton
 import com.andalushospital.warddoctor.ui.components.ExpressiveWorkspaceSheet
+import com.andalushospital.warddoctor.ui.components.ModelThinkingExpandableCard
 import com.andalushospital.warddoctor.ui.theme.CardExpressiveShape
 import com.andalushospital.warddoctor.ui.theme.ClinicalPalette
 import kotlinx.coroutines.delay
 
 /**
- * Gemini Multimodal Clinical AI Hub (PixelPlayer Material 3 Expressive layout).
+ * Multi-Provider Clinical AI Hub (Groq, Gemini, OpenRouter, Mistral, Custom)
+ * with Real-Time Expandable Model Thinking & Automatic Failover.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AiAssistantScreen(
     viewModel: WardViewModel,
     focusRoomNumber: Int?,
+    initialMode: Int = 0,
     onBack: () -> Unit,
     onOpenAiSettings: () -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val prefs by viewModel.sessionPrefs.collectAsState()
     val activeFloor by viewModel.activeFloor.collectAsState()
     val charts by viewModel.activeFloorCharts.collectAsState()
     val aiState by viewModel.aiState.collectAsState()
 
-    var activeMode by remember { mutableIntStateOf(0) } // 0 = Voice, 1 = Paper Scanner, 2 = Text
+    var activeMode by rememberSaveable(initialMode) { mutableIntStateOf(initialMode.coerceIn(0, 2)) } // 0 = Voice, 1 = Paper Scanner, 2 = Text
     val scannedUris = remember { mutableStateListOf<Uri>() }
     var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
     var paperNote by rememberSaveable { mutableStateOf("") }
@@ -144,6 +152,7 @@ fun AiAssistantScreen(
         if (granted) {
             recorder.startRecording().fold(
                 onSuccess = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     isRecording = true
                     voiceError = null
                 },
@@ -232,36 +241,28 @@ fun AiAssistantScreen(
                     .padding(horizontal = 16.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Setup Prompt if API Key not added yet
-                if (!prefs.hasAiConfigured) {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = ClinicalPalette.watchBg),
-                        shape = CardExpressiveShape,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = ClinicalPalette.watchFg)
-                                Text("Free Gemini AI Setup Required", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = ClinicalPalette.watchFg)
-                            }
-                            Text(
-                                "Add your free Google AI Studio Gemini API key in Settings to unlock handwritten paper handover OCR and bilingual Arabic/English voice dictation.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ClinicalPalette.watchFg
-                            )
-                            Button(onClick = onOpenAiSettings, shape = CircleShape) {
-                                Text("Open Free AI Setup")
-                            }
-                        }
-                    }
-                }
+                // 1-Tap Active AI Provider Bar (or compact 30s Free Setup CTA if unconfigured)
+                ActiveAiProviderBar(
+                    prefs = prefs,
+                    onSelectProvider = { prov ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.setActiveAiProvider(prov)
+                    },
+                    onOpenAiSettings = onOpenAiSettings
+                )
 
-                // If we have an AI Extraction awaiting Physician Verification, display the Verification Screen!
+                // If we have an AI Extraction awaiting Physician Verification, display Thinking Accordion + Ultra-Organized Confirmation Box!
                 if (extraction != null) {
-                    AiClinicalVerificationPanel(
+                    ModelThinkingExpandableCard(
+                        aiState = aiState,
+                        onCancel = { viewModel.cancelAiRequest() },
+                        defaultExpandedWhenIdle = false
+                    )
+                    com.andalushospital.warddoctor.ui.components.OrganizedAiConfirmationPanel(
                         extraction = extraction,
                         activeFloorCharts = charts,
                         onConfirmApply = { verifiedUpdates ->
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             viewModel.applyVerifiedAiUpdates(verifiedUpdates, extraction.sourceMode)
                             onBack()
                         },
@@ -269,56 +270,26 @@ fun AiAssistantScreen(
                     )
                 } else {
 
-                // Loading Card with live elapsed seconds & Cancel button
-                if (aiState.isLoading) {
-                    var elapsedSec by remember { mutableIntStateOf(0) }
-                    LaunchedEffect(aiState.isLoading) {
-                        elapsedSec = 0
-                        while (true) {
-                            delay(1000)
-                            elapsedSec++
-                        }
-                    }
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 3.dp)
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    "Analyzing with ${prefs.geminiModel}... (${elapsedSec}s)",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(aiState.loadingLabel, style = MaterialTheme.typography.bodySmall)
-                            }
-                            TextButton(onClick = { viewModel.cancelAiRequest() }) {
-                                Text("Cancel", color = ClinicalPalette.criticalFg, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
+                // Live Expandable Model Thinking & Step Trace Card (always visible while running or after a trace/error!)
+                ModelThinkingExpandableCard(
+                    aiState = aiState,
+                    onCancel = { viewModel.cancelAiRequest() },
+                    defaultExpandedWhenIdle = !aiState.error.isNullOrBlank()
+                )
 
-                // Error Display
+                // Actionable Error Card with expandable raw technical details, 1-tap Copy Error, and Try Next Provider!
                 (aiState.error ?: voiceError)?.let { err ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            err,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
+                    AiActionableErrorCard(
+                        errorText = err,
+                        technicalErrorLog = if (aiState.error != null) aiState.technicalErrorLog else null,
+                        prefs = prefs,
+                        canRetry = aiState.canRetryLastRequest && aiState.error != null,
+                        onRetryNextProvider = { nextProv ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.retryLastAiWithProvider(nextProv)
+                        },
+                        onOpenSettings = onOpenAiSettings
+                    )
                 }
 
                 when (activeMode) {
@@ -523,8 +494,8 @@ fun AiAssistantScreen(
                                     onValueChange = { paperNote = it },
                                     label = {
                                         Text(
-                                            if (ar) "ملاحظة اختيارية للـ AI عن الورقة (اختياري)"
-                                            else "Optional note about this sheet (optional)"
+                                            if (ar) "ملاحظة للـ AI عن الورقة (اختياري)"
+                                            else "Note for AI about this sheet (optional)"
                                         )
                                     },
                                     placeholder = {
@@ -640,353 +611,3 @@ fun AiAssistantScreen(
     }
 }
 
-/**
- * Mandatory Physician Verification UI ("حياة بني آدمين"):
- * Shows verbatim transcript / OCR text, highlights LOW_VERIFY handwriting warnings in red/amber,
- * lets the doctor fix room numbers or uncheck any room before committing into Room DB!
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun AiClinicalVerificationPanel(
-    extraction: AiExtractionResult,
-    activeFloorCharts: List<com.andalushospital.warddoctor.data.model.PatientFullChart>,
-    onConfirmApply: (List<AiRoomUpdate>) -> Unit,
-    onDiscard: () -> Unit
-) {
-    val editableUpdates = remember(extraction) { mutableStateListOf(*extraction.roomUpdates.toTypedArray()) }
-    val selectedRoomFlags = remember(extraction) { mutableStateListOf(*Array(extraction.roomUpdates.size) { true }) }
-    val activeByRoom = remember(activeFloorCharts) { activeFloorCharts.associateBy { it.patient.roomNumber } }
-
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Patient Safety Banner
-        Surface(
-            color = ClinicalPalette.watchBg,
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, ClinicalPalette.watchFg.copy(alpha = 0.4f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.Warning, contentDescription = null, tint = ClinicalPalette.watchFg)
-                Column {
-                    Text(
-                        "Doctor Verification Required Before Saving",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = ClinicalPalette.watchFg
-                    )
-                    Text(
-                        "Review every room number, drug dose, lab order, and timestamp carefully. Items flagged in RED/AMBER had unclear handwriting or audio.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ClinicalPalette.watchFg
-                    )
-                }
-            }
-        }
-
-        // Transcript / Verbatim Sheet Readback
-        if (extraction.transcriptOrOcrSummary.isNotBlank()) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        if (extraction.sourceMode == "VOICE_DICTATION") "Verbatim Voice Transcript" else "Verbatim Paper Sheet Readback",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(extraction.transcriptOrOcrSummary, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-
-        // Global Warnings
-        if (extraction.globalWarnings.isNotEmpty()) {
-            Surface(
-                color = ClinicalPalette.criticalBg,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Handwriting / Audio Alerts:", style = MaterialTheme.typography.labelLarge, color = ClinicalPalette.criticalFg, fontWeight = FontWeight.Bold)
-                    extraction.globalWarnings.forEach { w ->
-                        Text("• $w", style = MaterialTheme.typography.bodySmall, color = ClinicalPalette.criticalFg)
-                    }
-                }
-            }
-        }
-
-        if (editableUpdates.isEmpty()) {
-            Text(
-                "No structured room updates were extracted. Check the transcript above or try a clearer photo/recording.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
-        // Extracted Room Cards
-        editableUpdates.forEachIndexed { idx, update ->
-            val matchedChart = update.roomNumber?.let { activeByRoom[it] }
-            val needsCheck = update.needsVerification
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
-                border = BorderStroke(
-                    if (needsCheck) 1.6.dp else 1.dp,
-                    if (needsCheck) ClinicalPalette.criticalFg else MaterialTheme.colorScheme.outlineVariant
-                ),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Checkbox(
-                            checked = selectedRoomFlags.getOrElse(idx) { true },
-                            onCheckedChange = { if (idx < selectedRoomFlags.size) selectedRoomFlags[idx] = it }
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = "Room ${update.roomNumber ?: "???"}",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                                ClinicalPill(
-                                    text = if (matchedChart != null) "MATCHED: ${matchedChart.patient.fullName}" else "NEW ADMISSION",
-                                    containerColor = if (matchedChart != null) ClinicalPalette.stableBg else MaterialTheme.colorScheme.secondaryContainer,
-                                    contentColor = if (matchedChart != null) ClinicalPalette.stableFg else MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                            }
-                            if (needsCheck) {
-                                Text(
-                                    update.warningNote ?: "Verify unclear detail(s) below before saving",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = ClinicalPalette.criticalFg
-                                )
-                            }
-                        }
-                        // Inline editable room number box!
-                        OutlinedTextField(
-                            value = update.roomNumber?.toString() ?: "",
-                            onValueChange = { raw ->
-                                val num = raw.filter { it.isDigit() }.take(4).toIntOrNull()
-                                editableUpdates[idx] = update.copy(roomNumber = num)
-                            },
-                            label = { Text("Room") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.width(86.dp)
-                        )
-                    }
-
-                    // Demographics / Diagnosis / Timestamps summary
-                    val metaParts = buildList {
-                        update.patientName?.takeIf { it.isNotBlank() }?.let { add("Name: $it") }
-                        update.specialty?.takeIf { it.isNotBlank() }?.let { add("Cat: $it") }
-                        if (update.isPostIcu == true) add("POST-ICU")
-                        update.attendingDoctor?.takeIf { it.isNotBlank() }?.let { add("Dr: $it") }
-                        update.diagnosis?.takeIf { it.isNotBlank() }?.let { add("Dx: $it") }
-                        update.admittedTime?.takeIf { it.isNotBlank() }?.let { add("Admitted @$it") }
-                        update.sentToOrTime?.takeIf { it.isNotBlank() }?.let { add("To OR @$it") }
-                        update.returnedFromOrTime?.takeIf { it.isNotBlank() }?.let { add("From OR @$it") }
-                    }
-                    if (metaParts.isNotEmpty()) {
-                        Text(metaParts.joinToString(" • "), style = MaterialTheme.typography.bodySmall)
-                    }
-
-                    // Vitals
-                    update.vitals?.let { v ->
-                        val vText = v.summaryLine()
-                        if (vText.isNotBlank()) {
-                            Surface(
-                                color = if (v.needsVerification) ClinicalPalette.criticalBg else MaterialTheme.colorScheme.surfaceContainerLow,
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(8.dp)) {
-                                    Text("Vitals: $vText", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                                    v.warningNote?.let { Text("⚠️ $it", style = MaterialTheme.typography.labelSmall, color = ClinicalPalette.criticalFg) }
-                                }
-                            }
-                        }
-                    }
-
-                    // Medications
-                    if (update.medications.isNotEmpty()) {
-                        HorizontalDivider()
-                        Text("Medications (${update.medications.size}):", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        update.medications.forEach { m ->
-                            val isOnce = m.sheetType.contains("ONCE", true)
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (m.needsVerification) ClinicalPalette.criticalBg else MaterialTheme.colorScheme.surfaceContainerLow)
-                                    .padding(8.dp)
-                            ) {
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    ClinicalPill(
-                                        if (isOnce) "ONCE SHEET" else "DRUG SHEET",
-                                        if (isOnce) ClinicalPalette.watchBg else MaterialTheme.colorScheme.primaryContainer,
-                                        if (isOnce) ClinicalPalette.watchFg else MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                    Text(
-                                        "${m.drugName} ${m.dose} ${m.route} ${m.frequency}" +
-                                            (m.givenTime?.let { " @$it" } ?: ""),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                                if (m.verbatimText.isNotBlank()) {
-                                    Text("Paper text: \"${m.verbatimText}\"", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                m.warningNote?.let {
-                                    Text("⚠️ VERIFY: $it", style = MaterialTheme.typography.labelSmall, color = ClinicalPalette.criticalFg, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                    }
-
-                    // Orders (Lab / Rad / Blood / Consult)
-                    if (update.orders.isNotEmpty()) {
-                        HorizontalDivider()
-                        Text("Orders (${update.orders.size}):", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        update.orders.forEach { o ->
-                            val timeSpan = buildString {
-                                if (!o.startedTime.isNullOrBlank()) {
-                                    append(" [${o.startedTime}")
-                                    if (!o.endedTime.isNullOrBlank()) append(" → ${o.endedTime}")
-                                    append("]")
-                                } else if (!o.orderedTime.isNullOrBlank()) {
-                                    append(" @${o.orderedTime}")
-                                }
-                            }
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (o.needsVerification) ClinicalPalette.criticalBg else MaterialTheme.colorScheme.surfaceContainerLow)
-                                    .padding(8.dp)
-                            ) {
-                                Text(
-                                    "[${o.category}] ${o.title}$timeSpan",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                if (o.resultSummary.isNotBlank()) {
-                                    Text("Result: ${o.resultSummary}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                }
-                                o.warningNote?.let {
-                                    Text("⚠️ VERIFY: $it", style = MaterialTheme.typography.labelSmall, color = ClinicalPalette.criticalFg)
-                                }
-                            }
-                        }
-                    }
-
-                    // Events & Doctor Calls
-                    if (update.events.isNotEmpty()) {
-                        HorizontalDivider()
-                        Text("Events & Doctor Contacts (${update.events.size}):", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        update.events.forEach { ev ->
-                            val t = buildString {
-                                if (!ev.eventTime.isNullOrBlank()) {
-                                    append("[${ev.eventTime}")
-                                    if (!ev.endTime.isNullOrBlank()) append("→${ev.endTime}")
-                                    append("] ")
-                                }
-                            }
-                            Text(
-                                "• $t${ev.title}" +
-                                    (if (ev.contactedPerson.isNotBlank()) " — ${ev.contactedPerson}" else "") +
-                                    (if (ev.doctorResponse.isNotBlank()) ": ${ev.doctorResponse}" else ""),
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    }
-
-                    // Safe Edits / Stops / Order Updates preview (clearly highlighted!)
-                    if (update.overwriteExistingFields) {
-                        ClinicalPill("✏️ EDIT EXISTING CHART FIELDS", ClinicalPalette.watchBg, ClinicalPalette.watchFg)
-                    }
-                    if (update.medicationsToStop.isNotEmpty()) {
-                        Surface(color = ClinicalPalette.criticalBg, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(8.dp)) {
-                                Text("🛑 STOP MEDICATION(S):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = ClinicalPalette.criticalFg)
-                                update.medicationsToStop.forEach { s ->
-                                    Text("• Stop: $s", style = MaterialTheme.typography.bodySmall, color = ClinicalPalette.criticalFg)
-                                }
-                            }
-                        }
-                    }
-                    if (update.medicationEdits.isNotEmpty()) {
-                        Surface(color = ClinicalPalette.watchBg, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(8.dp)) {
-                                Text("✏️ MODIFY MEDICATION(S):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = ClinicalPalette.watchFg)
-                                update.medicationEdits.forEach { e ->
-                                    val changes = listOfNotNull(e.newDose, e.newRoute, e.newFrequency).joinToString(" ")
-                                    Text("• ${e.drugNameMatch} → $changes", style = MaterialTheme.typography.bodySmall, color = ClinicalPalette.watchFg)
-                                }
-                            }
-                        }
-                    }
-                    if (update.orderUpdates.isNotEmpty()) {
-                        Surface(color = ClinicalPalette.stableBg.copy(alpha = 0.7f), shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(8.dp)) {
-                                Text("✅ UPDATE EXISTING ORDER(S):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = ClinicalPalette.stableFg)
-                                update.orderUpdates.forEach { ou ->
-                                    val detail = listOfNotNull(
-                                        ou.resultSummary?.takeIf { it.isNotBlank() }?.let { "Result: $it" },
-                                        ou.consultCallOutcome?.takeIf { it.isNotBlank() },
-                                        ou.consultExpectedVisit?.takeIf { it.isNotBlank() }?.let { "ETA $it" },
-                                        ou.endedTime?.takeIf { it.isNotBlank() }?.let { "Ended @$it" }
-                                    ).joinToString(" • ")
-                                    Text("• ${ou.orderTitleMatch}: $detail", style = MaterialTheme.typography.bodySmall, color = ClinicalPalette.stableFg)
-                                }
-                            }
-                        }
-                    }
-                    if (update.completeTasksMatching.isNotEmpty()) {
-                        Text(
-                            "✓ Mark task(s) done: ${update.completeTasksMatching.joinToString(", ")}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = ClinicalPalette.stableFg
-                        )
-                    }
-
-                    // Tasks / Follow-Ups
-                    if (update.tasks.isNotEmpty()) {
-                        HorizontalDivider()
-                        Text("Follow-Up Reminders (${update.tasks.size}):", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        update.tasks.forEach { t ->
-                            Text(
-                                "• ${t.title}" + (t.dueInMinutes?.let { " (in ${it}m)" } ?: ""),
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Confirm & Apply Bar
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
-            OutlinedButton(onClick = onDiscard, modifier = Modifier.weight(1f)) {
-                Text("Discard")
-            }
-            val validSelected = editableUpdates.filterIndexed { i, u ->
-                selectedRoomFlags.getOrElse(i) { true } && u.roomNumber != null
-            }
-            Button(
-                enabled = validSelected.isNotEmpty(),
-                onClick = { onConfirmApply(validSelected) },
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                modifier = Modifier.weight(1.7f)
-            ) {
-                Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Confirm & Apply (${validSelected.size})")
-            }
-        }
-    }
-}

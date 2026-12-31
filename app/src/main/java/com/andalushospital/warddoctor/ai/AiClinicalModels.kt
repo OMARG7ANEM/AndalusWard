@@ -14,31 +14,88 @@ data class AiExtractionResult(
 data class AiRoomUpdate(
     val roomNumber: Int? = null,
     val roomNumberRaw: String = "",
+
+    // 1. Identity & Medical Team
     val patientName: String? = null,
     val age: Int? = null,
     val gender: String? = null,
+    val mrn: String? = null,
     val specialty: String? = null,
     val isPostIcu: Boolean? = null,
     val attendingDoctor: String? = null,
+    val attendingDoctorPhone: String? = null,
     val residentDoctor: String? = null,
+    val residentPhone: String? = null,
+
+    // 2. Clinical Status & Safety Flags
     val diagnosis: String? = null,
     val careStatus: String? = null,
     val acuity: String? = null,
     val allergies: String? = null,
     val comorbidities: String? = null,
+    val customTags: String? = null,
     val isNpo: Boolean? = null,
+    val isIsolation: Boolean? = null,
+    val isFallRisk: Boolean? = null,
+    val isOnAnticoagulant: Boolean? = null,
+
+    // 3. Blood Group / Rh & Full OB/GYN Sheet
+    val bloodGroupRh: String? = null,
+    val lmpDateIso: String? = null,
+    val obstetricSummary: String? = null,
+    val obGravida: Int? = null,
+    val obNvdCount: Int? = null,
+    val obCsCount: Int? = null,
+    val obAbortionCount: Int? = null,
+    val obLiquorLeak: Boolean? = null,
+    val obVaginalBleeding: Boolean? = null,
+    val obAbdominalPain: Boolean? = null,
+    val obFetalMovement: String? = null,
+    val obNotes: String? = null,
+
+    // 4. Admission History, Examination, Lines & Drains
+    val chiefComplaint: String? = null,
+    val historyNote: String? = null,
+    val pastMedicalHistory: String? = null,
+    val pastSurgicalHistory: String? = null,
+    val homeMedications: String? = null,
+    val examNote: String? = null,
+    val initialPlan: String? = null,
+    val ivAccess: String? = null,
+    val foleyCatheter: String? = null,
+    val linesDrainsNote: String? = null,
+    val fluidBalanceNotes: String? = null,
+
+    // 5. Surgical / OR Pathway & Timestamps
+    val isSurgicalCase: Boolean? = null,
+    val procedureName: String? = null,
+    val surgeonName: String? = null,
+    val scheduledOrTime: String? = null,
+    val anesthesiaType: String? = null,
+    val postOpSummary: String? = null,
     val admittedTime: String? = null,
     val sentToOrTime: String? = null,
     val returnedFromOrTime: String? = null,
-    val historyNote: String? = null,
-    val examNote: String? = null,
-    val linesDrainsNote: String? = null,
+
+    // 6. Paper Chart Completion Flags (when mentioned or scanned directly from the written sheet)
+    val admissionSheetWritten: Boolean? = null,
+    val consentSigned: Boolean? = null,
+    val initialDrugSheetWritten: Boolean? = null,
+    val vitalsChartUpdated: Boolean? = null,
+    val postOpDrugSheetDone: Boolean? = null,
+    val dischargeSummaryReady: Boolean? = null,
+
+    // 7. Vitals (supports both single `vitals` and multiple readings in `vitalsList`)
     val vitals: AiVitalDraft? = null,
+    val vitalsList: List<AiVitalDraft> = emptyList(),
+
+    // 8. Meds, Orders, Events, Tasks
     val medications: List<AiMedicationDraft> = emptyList(),
     val orders: List<AiOrderDraft> = emptyList(),
     val events: List<AiEventDraft> = emptyList(),
     val tasks: List<AiTaskDraft> = emptyList(),
-    // Safe Edit / Stop / Update operations on existing patient chart data
+
+    // 9. Safe Edit / Stop / Update operations on existing patient chart data
     val overwriteExistingFields: Boolean = false,
     val medicationsToStop: List<String> = emptyList(),
     val medicationEdits: List<AiMedEditDraft> = emptyList(),
@@ -47,6 +104,79 @@ data class AiRoomUpdate(
     val confidence: String = "HIGH",
     val warningNote: String? = null
 ) {
+    fun allVitals(): List<AiVitalDraft> = buildList {
+        vitals?.takeIf { it.hasAnyReading() }?.let { add(it) }
+        vitalsList.filter { it.hasAnyReading() }.forEach { add(it) }
+    }
+
+    val hasIdentityOrStatusData: Boolean
+        get() = !patientName.isNullOrBlank() ||
+            (age ?: 0) > 0 ||
+            !gender.isNullOrBlank() ||
+            !mrn.isNullOrBlank() ||
+            !specialty.isNullOrBlank() ||
+            !attendingDoctor.isNullOrBlank() ||
+            !attendingDoctorPhone.isNullOrBlank() ||
+            !residentDoctor.isNullOrBlank() ||
+            !residentPhone.isNullOrBlank() ||
+            !diagnosis.isNullOrBlank() ||
+            !careStatus.isNullOrBlank() ||
+            !acuity.isNullOrBlank() ||
+            !allergies.isNullOrBlank() ||
+            !comorbidities.isNullOrBlank() ||
+            !customTags.isNullOrBlank() ||
+            isNpo != null ||
+            isPostIcu != null ||
+            isIsolation != null ||
+            isFallRisk != null ||
+            isOnAnticoagulant != null ||
+            !admittedTime.isNullOrBlank()
+
+    val hasObGynOrBloodData: Boolean
+        get() = !bloodGroupRh.isNullOrBlank() ||
+            !lmpDateIso.isNullOrBlank() ||
+            !obstetricSummary.isNullOrBlank() ||
+            (obGravida ?: 0) > 0 ||
+            (obNvdCount ?: 0) > 0 ||
+            (obCsCount ?: 0) > 0 ||
+            (obAbortionCount ?: 0) > 0 ||
+            obLiquorLeak != null ||
+            obVaginalBleeding != null ||
+            obAbdominalPain != null ||
+            !obFetalMovement.isNullOrBlank() ||
+            !obNotes.isNullOrBlank()
+
+    val hasHistoryExamOrLinesData: Boolean
+        get() = !chiefComplaint.isNullOrBlank() ||
+            !historyNote.isNullOrBlank() ||
+            !pastMedicalHistory.isNullOrBlank() ||
+            !pastSurgicalHistory.isNullOrBlank() ||
+            !homeMedications.isNullOrBlank() ||
+            !examNote.isNullOrBlank() ||
+            !initialPlan.isNullOrBlank() ||
+            !ivAccess.isNullOrBlank() ||
+            !foleyCatheter.isNullOrBlank() ||
+            !linesDrainsNote.isNullOrBlank() ||
+            !fluidBalanceNotes.isNullOrBlank()
+
+    val hasSurgicalOrData: Boolean
+        get() = isSurgicalCase == true ||
+            !procedureName.isNullOrBlank() ||
+            !surgeonName.isNullOrBlank() ||
+            !scheduledOrTime.isNullOrBlank() ||
+            !anesthesiaType.isNullOrBlank() ||
+            !postOpSummary.isNullOrBlank() ||
+            !sentToOrTime.isNullOrBlank() ||
+            !returnedFromOrTime.isNullOrBlank()
+
+    val hasPaperFlagsData: Boolean
+        get() = admissionSheetWritten != null ||
+            consentSigned != null ||
+            initialDrugSheetWritten != null ||
+            vitalsChartUpdated != null ||
+            postOpDrugSheetDone != null ||
+            dischargeSummaryReady != null
+
     val needsVerification: Boolean
         get() = confidence.equals("LOW_VERIFY", ignoreCase = true) ||
             confidence.equals("LOW", ignoreCase = true) ||
@@ -55,7 +185,7 @@ data class AiRoomUpdate(
             overwriteExistingFields ||
             medicationsToStop.isNotEmpty() ||
             medicationEdits.isNotEmpty() ||
-            vitals?.needsVerification == true ||
+            allVitals().any { it.needsVerification } ||
             medications.any { it.needsVerification } ||
             orders.any { it.needsVerification } ||
             events.any { it.needsVerification } ||
@@ -82,6 +212,11 @@ data class AiVitalDraft(
     val confidence: String = "HIGH",
     val warningNote: String? = null
 ) {
+    fun hasAnyReading(): Boolean =
+        bpSystolic != null || bpDiastolic != null || heartRate != null || spo2 != null ||
+            temperature != null || respiratoryRate != null || rbs != null || gcs != null ||
+            painScore != null || !urineOutputNote.isNullOrBlank() || !notes.isNullOrBlank()
+
     val needsVerification: Boolean
         get() = confidence.equals("LOW_VERIFY", ignoreCase = true) ||
             confidence.equals("LOW", ignoreCase = true) ||
@@ -97,9 +232,11 @@ data class AiVitalDraft(
         if (temperature != null) add("T ${"%.1f".format(temperature)}°C")
         if (respiratoryRate != null) add("RR $respiratoryRate")
         if (rbs != null) add("RBS $rbs")
+        if (painScore != null) add("Pain $painScore/10")
         if (!oxygenSupport.isNullOrBlank() && !oxygenSupport.equals("ROOM_AIR", ignoreCase = true)) {
             add("O2: $oxygenSupport${oxygenLiters?.let { " ${it}L" } ?: ""}")
         }
+        if (!urineOutputNote.isNullOrBlank()) add("UOP: $urineOutputNote")
     }.joinToString(" • ")
 }
 
@@ -219,5 +356,3 @@ data class AiOrderUpdateDraft(
     val consultCallOutcome: String? = null,
     val consultExpectedVisit: String? = null
 )
-
-

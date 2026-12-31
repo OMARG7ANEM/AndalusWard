@@ -90,6 +90,7 @@ object L10n {
         statusDropdownRegex.matchEntire(trimmed)?.let { m ->
             return "${translateAtom(m.groupValues[1])} ▾"
         }
+        outgoingSbarRegex.matchEntire(trimmed)?.let { return "تسليم الشيفت SBAR (${it.groupValues[1]} غرفة)" }
         countParenRegex.matchEntire(trimmed)?.let { m ->
             val base = m.groupValues[1]
             val num = m.groupValues[2]

@@ -146,7 +146,8 @@ private fun ObGynCalculatorSection() {
                 fontWeight = FontWeight.Bold
             )
             Text(
-                "Enter First Day of Last Menstrual Period (أول يوم في آخر دورة) — Naegele's Rule (+280 days).",
+                if (ar) "أدخل أول يوم في آخر دورة شهرية (LMP) لحساب عمر الحمل وموعد الولادة المتوقع بقاعدة Naegele (+280 يوم)."
+                else "Enter First Day of Last Menstrual Period (LMP) — Naegele's Rule (+280 days).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -196,7 +197,8 @@ private fun ObGynCalculatorSection() {
                             Column {
                                 Text("Gestational Age (GA)", style = MaterialTheme.typography.labelMedium)
                                 Text(
-                                    "${calc.weeks} Weeks + ${calc.days} Days",
+                                    if (ar) "${calc.weeks} أسبوع + ${calc.days} يوم"
+                                    else "${calc.weeks} Weeks + ${calc.days} Days",
                                     style = MaterialTheme.typography.headlineSmall,
                                     fontWeight = FontWeight.ExtraBold
                                 )
@@ -222,7 +224,8 @@ private fun ObGynCalculatorSection() {
                 }
             } else {
                 Text(
-                    "Enter a valid LMP date within the last 46 weeks (e.g. 15/04/2026).",
+                    if (ar) "أدخل تاريخ LMP صحيح خلال آخر 46 أسبوع (مثال: 15/04/2026) أو اختره من التقويم."
+                    else "Enter a valid LMP date within the last 46 weeks (e.g. 15/04/2026).",
                     style = MaterialTheme.typography.bodySmall,
                     color = ClinicalPalette.watchFg
                 )
@@ -242,7 +245,8 @@ private fun ObGynCalculatorSection() {
                 color = ClinicalPalette.bloodFg
             )
             Text(
-                "For every OB/GYN case: ALWAYS confirm Blood Group & Rh! If Mother is Rh Negative (O-, A-, B-, AB-): check Baby's blood group post-delivery, Indirect Coombs if indicated, and ensure Anti-D (300 mcg IM) is given within 72 hours post-delivery / abortion / bleeding / procedures.",
+                if (ar) "في كل حالة نساء وتوليد تأكد دائماً من فصيلة الدم و Rh: لو الأم سالبة (O-، A-، B-، AB-) لازم فحص فصيلة الطفل بعد الولادة و Indirect Coombs عند اللزوم، وإعطاء حقنة Anti-D (300 mcg IM) خلال 72 ساعة من الولادة أو الإجهاض أو النزيف."
+                else "For every OB/GYN case: ALWAYS confirm Blood Group & Rh! If Mother is Rh Negative (O-, A-, B-, AB-): check Baby's blood group post-delivery, Indirect Coombs if indicated, and ensure Anti-D (300 mcg IM) is given within 72 hours post-delivery / abortion / bleeding / procedures.",
                 style = MaterialTheme.typography.bodySmall,
                 color = ClinicalPalette.bloodFg.copy(alpha = 0.92f)
             )

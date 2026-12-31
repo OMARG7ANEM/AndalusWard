@@ -769,17 +769,24 @@ fun QuickVitalsDialog(
             }
         },
         confirmButton = {
+            val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 val hasAny = sbp.isNotBlank() || hr.isNotBlank() || spo2.isNotBlank() || temp.isNotBlank() || rbs.isNotBlank() || gcs < 15
                 if (nextRoomButtonLabel != null && onSaveAndNext != null) {
                     TextButton(
                         enabled = hasAny,
-                        onClick = { onSaveAndNext(buildVital()) }
+                        onClick = {
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            onSaveAndNext(buildVital())
+                        }
                     ) { Text(nextRoomButtonLabel) }
                 }
                 TextButton(
                     enabled = hasAny,
-                    onClick = { onSave(buildVital()) }
+                    onClick = {
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        onSave(buildVital())
+                    }
                 ) { Text("Save") }
             }
         },
@@ -817,11 +824,14 @@ fun QuickEventDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.fillMaxWidth(0.94f),
         title = { Text("Room ${patient.roomNumber} — Log Event") },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 520.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -967,11 +977,14 @@ fun DoctorCallDispatcherDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.fillMaxWidth(0.94f),
         title = { Text("Room ${patient.roomNumber} — Doctor Contact") },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 520.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {

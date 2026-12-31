@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -39,7 +40,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -173,10 +176,14 @@ fun PatientTodoTab(
         )
     }
 
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // 1. COMPACT BEDSIDE SNAPSHOT + 1-TAP ACTIONS
         item(key = "snapshot", contentType = "snapshot") {
@@ -403,14 +410,14 @@ fun PatientTodoTab(
             )
         }
 
-        // 4. COMPACT 4-CATEGORY 1-TAP QUICK-ADD (NEVER CLUTTERS SCREEN)
+        // 4. COMPACT 4-CATEGORY 1-TAP QUICK-ADD (AUTO-SCROLLS PRESETS INTO FULL VIEW ON TAP!)
         item(key = "quick-add-box", contentType = "quick_add") {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                 shape = CardExpressiveShape,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         if (ar) "إضافة سريعة بضغطة واحدة" else "1-Tap Quick Add",
                         style = MaterialTheme.typography.labelLarge,
@@ -421,7 +428,13 @@ fun PatientTodoTab(
                         labels = if (ar) listOf("شيّت", "اطلب", "تابع", "بلّغ")
                         else listOf("Sheet", "Order", "Follow", "Report"),
                         selectedIndex = quickCatIdx,
-                        onSelect = { quickCatIdx = it }
+                        onSelect = {
+                            quickCatIdx = it
+                            scope.launch {
+                                val total = listState.layoutInfo.totalItemsCount
+                                if (total > 0) listState.animateScrollToItem((total - 1).coerceAtLeast(0))
+                            }
+                        }
                     )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -471,20 +484,31 @@ private fun PaperCheckRow(
     subtitle: String,
     onCheck: () -> Unit
 ) {
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     Card(
+        onClick = {
+            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+            onCheck()
+        },
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        shape = CardExpressiveShape,
-        border = BorderStroke(1.dp, ClinicalPalette.watchFg.copy(alpha = 0.35f)),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, ClinicalPalette.watchFg.copy(alpha = 0.32f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Checkbox(checked = false, onCheckedChange = { onCheck() })
+            Checkbox(
+                checked = false,
+                onCheckedChange = {
+                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                    onCheck()
+                }
+            )
             Column(modifier = Modifier.weight(1f)) {
-                Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = ClinicalPalette.watchFg)
+                Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = ClinicalPalette.watchFg, maxLines = 1)
             }
         }
     }
@@ -498,6 +522,7 @@ private fun PatientTodoRow(
     onSnooze: (WardTaskEntity, Int) -> Unit,
     onDelete: (WardTaskEntity) -> Unit
 ) {
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     Card(
         colors = CardDefaults.cardColors(
             containerColor = when {
@@ -516,7 +541,13 @@ private fun PatientTodoRow(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.Top
         ) {
-            Checkbox(checked = task.isCompleted, onCheckedChange = { onToggle(task) })
+            Checkbox(
+                checked = task.isCompleted,
+                onCheckedChange = {
+                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                    onToggle(task)
+                }
+            )
             Column(modifier = Modifier.weight(1f).padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     task.title,

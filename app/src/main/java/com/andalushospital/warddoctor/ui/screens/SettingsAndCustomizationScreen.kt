@@ -1,7 +1,10 @@
 package com.andalushospital.warddoctor.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -21,9 +24,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -44,6 +49,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import com.andalushospital.warddoctor.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -54,10 +60,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.andalushospital.warddoctor.ai.AiProvider
 import com.andalushospital.warddoctor.data.entity.FloorConfigEntity
 import com.andalushospital.warddoctor.data.model.ColorPalettePref
 import com.andalushospital.warddoctor.data.model.CustomOptionType
@@ -65,14 +73,17 @@ import com.andalushospital.warddoctor.data.model.ThemeModePref
 import com.andalushospital.warddoctor.data.prefs.WardSessionPrefs
 import com.andalushospital.warddoctor.ui.WardViewModel
 import com.andalushospital.warddoctor.ui.components.AddCustomOptionDialog
+import com.andalushospital.warddoctor.ui.components.ClinicalPill
 import com.andalushospital.warddoctor.ui.components.ExpressiveConnectedToggleRow
 import com.andalushospital.warddoctor.ui.components.ExpressiveTonalIconButton
 import com.andalushospital.warddoctor.ui.components.ExpressiveWorkspaceSheet
+import com.andalushospital.warddoctor.ui.components.ModelThinkingExpandableCard
+import com.andalushospital.warddoctor.ui.i18n.L10n
 import com.andalushospital.warddoctor.ui.theme.CardExpressiveShape
 import com.andalushospital.warddoctor.ui.theme.ClinicalPalette
 
 /**
- * Complete Hospital & Clinical Customization + Free Gemini AI Setup + Theme + Demo Data Controls.
+ * Complete Hospital & Clinical Customization + Multi-Provider Free Clinical AI Setup + Theme + Demo Data Controls.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -80,6 +91,7 @@ fun SettingsAndCustomizationScreen(
     viewModel: WardViewModel,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val prefs by viewModel.sessionPrefs.collectAsState()
     val floors by viewModel.floors.collectAsState()
     val customOptions by viewModel.customOptions.collectAsState()
@@ -87,9 +99,14 @@ fun SettingsAndCustomizationScreen(
 
     var hospitalName by remember(prefs.hospitalName) { mutableStateOf(prefs.hospitalName) }
     var doctorName by remember(prefs.doctorName) { mutableStateOf(prefs.doctorName) }
-    var apiKey by remember(prefs.geminiApiKey) { mutableStateOf(prefs.geminiApiKey) }
-    var selectedModel by remember(prefs.geminiModel) { mutableStateOf(prefs.geminiModel) }
+
+    var editingProvider by remember(prefs.effectiveActiveProvider) { mutableStateOf(prefs.effectiveActiveProvider) }
+    val activeProviderSlot = prefs.slotFor(editingProvider)
+    var apiKey by remember(editingProvider, activeProviderSlot.apiKey) { mutableStateOf(activeProviderSlot.apiKey) }
+    var selectedModel by remember(editingProvider, activeProviderSlot.model) { mutableStateOf(activeProviderSlot.effectiveModel) }
+    var customBaseUrl by remember(editingProvider, activeProviderSlot.baseUrl) { mutableStateOf(activeProviderSlot.baseUrl) }
     var showApiKeyPlain by remember { mutableStateOf(false) }
+    var showAllFetchedModels by remember(editingProvider) { mutableStateOf(false) }
 
     var editingFloor by remember { mutableStateOf<FloorConfigEntity?>(null) }
     var showAddFloor by remember { mutableStateOf(false) }
@@ -169,28 +186,139 @@ fun SettingsAndCustomizationScreen(
                 }
             }
 
-            // ==================== 1. FREE GEMINI AI SETUP ====================
+            // ==================== 1. MULTI-PROVIDER FREE CLINICAL AI SETUP ====================
+            val ar = L10n.isArabic
+            val configuredSlots = prefs.configuredProviderSlots()
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                 shape = CardExpressiveShape,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Clinical AI Setup (Free Gemini API)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Bolt, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text(
+                                if (ar) "الذكاء الاصطناعي المجاني (متعدد المزوّدين)"
+                                else "Free Clinical AI (Multi-Provider)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (configuredSlots.isNotEmpty()) {
+                            ClinicalPill(
+                                text = if (ar) "${configuredSlots.size} مفعّل ✓" else "${configuredSlots.size} Active ✓",
+                                containerColor = ClinicalPalette.stableBg,
+                                contentColor = ClinicalPalette.stableFg
+                            )
+                        }
                     }
+
                     Text(
-                        "Powers Handwritten Paper Handover Scanner, Egyptian Arabic + English Voice Dictation, and On-Call Residents/Consultants Schedule Photo OCR.\nGet a free key in 30 seconds at: aistudio.google.com/apikey",
+                        if (ar) "أضف Groq (أسرع 1–2 ثانية ومجاني) مع Gemini أو OpenRouter أو Mistral — لو مزوّد بطّأ أو عليه ضغط، التطبيق يحوّل للبديل تلقائياً!"
+                        else "Add Groq (fastest 1–2s, free) alongside Gemini, OpenRouter, or Mistral — if any server is busy (503), the app fails over automatically!",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
+                    // Horizontal Provider Selector Pills (zero clutter, green checkmark for configured providers)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AiProvider.entries.forEach { prov ->
+                            val isConfigured = prefs.slotFor(prov).isConfigured
+                            val isSelected = editingProvider == prov
+                            val isPrimary = prefs.effectiveActiveProvider == prov && isConfigured
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { editingProvider = prov },
+                                leadingIcon = if (isConfigured) {
+                                    {
+                                        Icon(
+                                            Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = if (isPrimary) ClinicalPalette.stableFg else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                } else null,
+                                label = {
+                                    Text(
+                                        text = if (ar) prov.labelAr else prov.labelEn,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            )
+                        }
+                    }
+
+                    // Selected Provider Benefit + 1-Tap Free Key Signup Link
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = if (ar) editingProvider.benefitAr else editingProvider.benefitEn,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (editingProvider.keySignupUrl.isNotBlank()) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse(editingProvider.keySignupUrl))
+                                            )
+                                        }
+                                    },
+                                    shape = CircleShape,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        if (ar) "احصل على مفتاح ${editingProvider.shortName} المجاني في 30 ثانية"
+                                        else "Get Free ${editingProvider.shortName} API Key (30s)"
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (editingProvider == AiProvider.CUSTOM) {
+                        OutlinedTextField(
+                            value = customBaseUrl,
+                            onValueChange = { customBaseUrl = it.trim() },
+                            label = { Text(if (ar) "رابط API الأساسي (OpenAI Compatible)" else "OpenAI-Compatible Base URL") },
+                            placeholder = { Text("https://api.cerebras.ai/v1") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     OutlinedTextField(
                         value = apiKey,
                         onValueChange = { apiKey = it },
-                        label = { Text("Gemini API / Auth Key") },
-                        placeholder = { Text("AQ.... or AIzaSy...") },
+                        label = { Text(if (ar) "مفتاح ${editingProvider.shortName} API" else "${editingProvider.shortName} API Key") },
+                        placeholder = { Text(editingProvider.keyPlaceholder) },
                         visualTransformation = if (showApiKeyPlain) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
                             TextButton(onClick = { showApiKeyPlain = !showApiKeyPlain }) {
@@ -206,56 +334,85 @@ fun SettingsAndCustomizationScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("AI Model", style = MaterialTheme.typography.labelLarge)
+                        Text(if (ar) "الموديل السريع الموصى به" else "Recommended Fast Model", style = MaterialTheme.typography.labelLarge)
                         TextButton(
                             enabled = apiKey.isNotBlank() && !aiState.isLoading,
-                            onClick = { viewModel.fetchAvailableGeminiModels(apiKey) }
-                        ) { Text("Fetch My Models") }
+                            onClick = { viewModel.fetchProviderModels(editingProvider, apiKey, customBaseUrl) }
+                        ) { Text(if (ar) "جلب موديلات حسابي" else "Fetch My Models") }
                     }
 
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        val presetModels = listOf(
-                            WardSessionPrefs.DEFAULT_GEMINI_MODEL to "Gemini 3.8 Flash (Recommended • Fast)",
-                            WardSessionPrefs.HELIUM_GEMINI_MODEL to "Gemini Helium (Fast Free)",
-                            WardSessionPrefs.LITE_GEMINI_MODEL to "Gemini 3.5 Flash-Lite (Ultra Fast)",
-                            WardSessionPrefs.PRO_GEMINI_MODEL to "Gemini 4 Hydrogen (Deep • Slower)"
-                        )
-                        presetModels.forEach { (id, label) ->
-                            FilterChip(
-                                selected = selectedModel == id,
-                                onClick = { selectedModel = id },
-                                label = { Text(label, style = MaterialTheme.typography.labelSmall) }
-                            )
-                        }
-                        aiState.availableModels
-                            .filter { m -> presetModels.none { it.first == m } }
-                            .take(6)
-                            .forEach { id ->
+                    // Clean 3-4 curated preset chips (no 10-chip sprawl!) + optional expandable extra fetched models
+                    if (editingProvider.presetModels.isNotEmpty()) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            editingProvider.presetModels.forEach { preset ->
                                 FilterChip(
-                                    selected = selectedModel == id,
-                                    onClick = { selectedModel = id },
-                                    label = { Text(id, style = MaterialTheme.typography.labelSmall) }
+                                    selected = selectedModel == preset.id,
+                                    onClick = { selectedModel = preset.id },
+                                    label = {
+                                        Text(
+                                            if (ar) preset.labelAr else preset.labelEn,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
                                 )
                             }
+                        }
+                    }
+
+                    val fetchedForProvider = aiState.availableModelsByProvider[editingProvider].orEmpty()
+                        .filter { id -> editingProvider.presetModels.none { it.id == id } }
+                    if (fetchedForProvider.isNotEmpty()) {
+                        TextButton(onClick = { showAllFetchedModels = !showAllFetchedModels }) {
+                            Text(
+                                if (showAllFetchedModels) {
+                                    if (ar) "إخفاء الموديلات الإضافية ▴" else "Hide Extra Models ▴"
+                                } else {
+                                    if (ar) "عرض باقي الموديلات المتاحة (${fetchedForProvider.size}) ▾"
+                                    else "Show ${fetchedForProvider.size} More Account Models ▾"
+                                }
+                            )
+                        }
+                        if (showAllFetchedModels) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                fetchedForProvider.take(10).forEach { id ->
+                                    FilterChip(
+                                        selected = selectedModel == id,
+                                        onClick = { selectedModel = id },
+                                        label = { Text(id, style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     OutlinedTextField(
                         value = selectedModel,
                         onValueChange = { selectedModel = it.trim() },
-                        label = { Text("Active Model ID (auto-detected on Test)") },
+                        label = { Text(if (ar) "اسم الموديل النشط" else "Active Model ID") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    val isTesting = aiState.isLoading && (aiState.loadingLabel.contains("Testing", true) || aiState.loadingLabel.contains("Fetching", true))
+                    val isTestingThis = aiState.isLoading && aiState.isTestingConnection
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
-                            onClick = { viewModel.saveGeminiConfig(apiKey, selectedModel) },
+                            onClick = {
+                                viewModel.saveProviderConfig(
+                                    provider = editingProvider,
+                                    apiKey = apiKey,
+                                    model = selectedModel,
+                                    baseUrl = customBaseUrl,
+                                    makeActive = true
+                                )
+                            },
+                            shape = CircleShape,
                             modifier = Modifier.weight(1f)
-                        ) { Text("Save AI Key") }
-                        if (isTesting) {
+                        ) { Text(if (ar) "حفظ وتفعيل" else "Save & Use") }
+
+                        if (isTestingThis) {
                             OutlinedButton(
                                 onClick = { viewModel.cancelAiRequest() },
+                                shape = CircleShape,
                                 modifier = Modifier.weight(1f)
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
@@ -266,24 +423,100 @@ fun SettingsAndCustomizationScreen(
                             FilledTonalButton(
                                 enabled = apiKey.isNotBlank() && !aiState.isLoading,
                                 onClick = {
-                                    viewModel.saveGeminiConfig(apiKey, selectedModel)
-                                    viewModel.testGeminiConnection(apiKey, selectedModel)
+                                    viewModel.saveProviderConfig(editingProvider, apiKey, selectedModel, customBaseUrl, makeActive = true)
+                                    viewModel.testProviderConnection(editingProvider, apiKey, selectedModel, customBaseUrl)
                                 },
+                                shape = CircleShape,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("Test & Auto-Match")
+                                Text(if (ar) "اختبار سريع ⚡" else "Quick Test ⚡")
                             }
                         }
                     }
 
-                    aiState.testResult?.let { ok ->
+                    // Live expandable test trace so doctor sees every step during test (never blind waiting!)
+                    if (aiState.isTestingConnection || (aiState.stepLog.isNotEmpty() && aiState.activeProvider == editingProvider)) {
+                        ModelThinkingExpandableCard(
+                            aiState = aiState,
+                            onCancel = { viewModel.cancelAiRequest() },
+                            defaultExpandedWhenIdle = false
+                        )
+                    }
+
+                    aiState.providerTestStatus[editingProvider]?.let { ok ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Icon(Icons.Default.CheckCircle, contentDescription = null, tint = ClinicalPalette.stableFg, modifier = Modifier.size(18.dp))
                             Text(ok, style = MaterialTheme.typography.bodySmall, color = ClinicalPalette.stableFg, fontWeight = FontWeight.Bold)
                         }
                     }
-                    aiState.error?.let { err ->
-                        Text(err, style = MaterialTheme.typography.bodySmall, color = ClinicalPalette.criticalFg)
+                    aiState.error?.takeIf { aiState.activeProvider == editingProvider }?.let { err ->
+                        val rawDetail = aiState.technicalErrorLog?.takeIf { it.isNotBlank() } ?: err
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, ClinicalPalette.criticalFg.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    Surface(
+                                        onClick = {
+                                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                            cm.setPrimaryClip(android.content.ClipData.newPlainText("AndalusWard AI Error", rawDetail))
+                                            viewModel.showMessage(if (ar) "تم نسخ تفاصيل الخطأ — يمكنك إرسالها الآن ✓" else "Error diagnostic copied ✓")
+                                        },
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surface,
+                                        contentColor = MaterialTheme.colorScheme.primary
+                                    ) {
+                                        Text(
+                                            if (ar) "📋 نسخ تفاصيل الخطأ" else "📋 Copy Full Error",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    // Auto-Failover Switch & Active Chain Summary
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                if (ar) "التبديل التلقائي بين المزوّدين (Auto-Failover)"
+                                else "Automatic Provider Failover",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            val chainText = if (configuredSlots.size >= 2) {
+                                configuredSlots.joinToString(" ← ") { it.provider.shortName }
+                            } else if (ar) {
+                                "أضف مزوّدين (مثلاً Groq + Gemini) ليعمل البديل تلقائياً عند أي ضغط"
+                            } else {
+                                "Add 2+ free keys (e.g. Groq + Gemini) for automatic backup on overload"
+                            }
+                            Text(
+                                text = chainText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = prefs.autoFailoverEnabled,
+                            onCheckedChange = { viewModel.setAutoFailoverEnabled(it) }
+                        )
                     }
                 }
             }

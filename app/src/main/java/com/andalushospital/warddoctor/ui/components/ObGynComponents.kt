@@ -271,9 +271,11 @@ fun ObGynClerkingCard(
             }
 
             // 3. GRAVIDA / NVD / C-SECTION / ABORTION COUNTERS
+            val arOb = L10n.isArabic
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "Obstetric History (الحمل الكام • طبيعي • قيصري • إجهاض)",
+                    if (arOb) "التاريخ التوليدي (الحمل • طبيعي • قيصري • إجهاض)"
+                    else "Obstetric History (Gravida • NVD • C/S • Abort)",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -288,7 +290,7 @@ fun ObGynClerkingCard(
             // 4. OB RED-FLAG SYMPTOMS (ميه نزلت / دم نزل / وجع بطن)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "Current OB Symptoms (أعراض مهمة)",
+                    if (arOb) "أعراض الحمل المهمة" else "Current OB Symptoms",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

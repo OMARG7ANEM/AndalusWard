@@ -231,7 +231,7 @@ fun PatientChartScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -241,7 +241,7 @@ fun PatientChartScreen(
                 onClick = onBack,
                 circular = true
             )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ClinicalPill(
                         text = "${p.roomNumber}",
@@ -318,8 +318,8 @@ fun PatientChartScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             if (p.primaryDiagnosis.isNotBlank()) {
                 Text(
@@ -327,8 +327,10 @@ fun PatientChartScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Start,
                     maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
 
@@ -555,24 +557,26 @@ fun PatientChartScreen(
             }
         }
 
-        // 3. SIMPLIFIED 4-TAB BAR (ALL 4 FIT CLEANLY — NO MORE HUNTING ACROSS 6 CLIPPED TABS!)
+        // 3. SIMPLIFIED 4-TAB BAR (ALL 4 FIT 100% CLEANLY WITHOUT CLIPPING IN ARABIC & ENGLISH!)
         val ar = com.andalushospital.warddoctor.ui.i18n.L10n.isArabic
         val todoCount = currentChart.openTasks.size + currentChart.totalUnchartedPaperItems
-        val medsCount = currentChart.activeDrugSheet.size + currentChart.onceSheetMeds.size
+        val drugCount = currentChart.activeDrugSheet.size
+        val onceCount = currentChart.onceSheetMeds.size
+        val medsCount = drugCount + onceCount
         val ordersCount = currentChart.pendingOrders.size
         val tabs = listOf(
             if (ar) (if (todoCount > 0) "المطلوب ($todoCount)" else "المطلوب")
             else (if (todoCount > 0) "To-Do ($todoCount)" else "To-Do"),
-            if (ar) "العلاج (${medsCount + ordersCount})" else "Meds & Orders",
-            if (ar) "العلامات (${currentChart.vitals.size})" else "Vitals & Log",
-            if (ar) "الملف / OR" else "Chart / OR"
+            if (ar) "العلاج (${medsCount + ordersCount})" else "Meds (${medsCount + ordersCount})",
+            if (ar) "العلامات (${currentChart.vitals.size})" else "Vitals (${currentChart.vitals.size})",
+            if (ar) "الملف / OR" else "Chart/OR"
         )
         val tabScrollState = rememberScrollState()
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(tabScrollState)
-                .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -606,26 +610,37 @@ fun PatientChartScreen(
                 )
 
                 1 -> Column(modifier = Modifier.fillMaxSize()) {
+                    // Single crisp 3-way toggle (Drug Sheet | Once | Orders) — ZERO double-stacked toggle bars!
                     ExpressiveConnectedToggleRow(
                         labels = listOf(
-                            if (ar) "الأدوية ($medsCount)" else "Sheets ($medsCount)",
-                            if (ar) "الطلبات والاستشارات ($ordersCount)" else "Orders ($ordersCount)"
+                            if (ar) "الأدوية ($drugCount)" else "Drug ($drugCount)",
+                            "Once ($onceCount)",
+                            if (ar) "الطلبات ($ordersCount)" else "Orders ($ordersCount)"
                         ),
-                        selectedIndex = medsOrdersSubTab,
+                        selectedIndex = medsOrdersSubTab.coerceIn(0, 2),
                         onSelect = { medsOrdersSubTab = it },
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
                     )
-                    if (medsOrdersSubTab == 0) {
-                        MedicationSheetsTab(
+                    when (medsOrdersSubTab) {
+                        0 -> MedicationSheetsTab(
                             chart = currentChart,
+                            activeSheet = MedicationSheetType.DRUG_SHEET,
                             onAddDrug = { showAddMedSheet = it },
                             onTogglePaper = { viewModel.toggleMedicationPaper(it) },
                             onToggleAdministered = { viewModel.toggleMedicationAdministered(it) },
                             onToggleActive = { viewModel.toggleMedicationActive(it) },
                             onDelete = { viewModel.deleteMedication(it) }
                         )
-                    } else {
-                        OrdersAndConsultsTab(
+                        1 -> MedicationSheetsTab(
+                            chart = currentChart,
+                            activeSheet = MedicationSheetType.ONCE_SHEET,
+                            onAddDrug = { showAddMedSheet = it },
+                            onTogglePaper = { viewModel.toggleMedicationPaper(it) },
+                            onToggleAdministered = { viewModel.toggleMedicationAdministered(it) },
+                            onToggleActive = { viewModel.toggleMedicationActive(it) },
+                            onDelete = { viewModel.deleteMedication(it) }
+                        )
+                        else -> OrdersAndConsultsTab(
                             chart = currentChart,
                             floorTitle = patientFloorTitle,
                             onAddOrder = { showAddOrderCat = it },
@@ -1118,39 +1133,28 @@ private fun VitalsTab(
 @Composable
 private fun MedicationSheetsTab(
     chart: PatientFullChart,
+    activeSheet: MedicationSheetType,
     onAddDrug: (MedicationSheetType) -> Unit,
     onTogglePaper: (MedicationEntity) -> Unit,
     onToggleAdministered: (MedicationEntity) -> Unit,
     onToggleActive: (MedicationEntity) -> Unit,
     onDelete: (MedicationEntity) -> Unit
 ) {
-    var activeSheet by remember { mutableStateOf(MedicationSheetType.DRUG_SHEET) }
-    val list = if (activeSheet == MedicationSheetType.DRUG_SHEET) {
-        chart.medications.filter { it.sheetType == MedicationSheetType.DRUG_SHEET }
-            .sortedByDescending { it.isActive }
-    } else {
-        chart.onceSheetMeds.sortedByDescending { it.createdAt }
+    val list = remember(chart.medications, activeSheet) {
+        if (activeSheet == MedicationSheetType.DRUG_SHEET) {
+            chart.medications.filter { it.sheetType == MedicationSheetType.DRUG_SHEET }
+                .sortedByDescending { it.isActive }
+        } else {
+            chart.onceSheetMeds.sortedByDescending { it.createdAt }
+        }
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        item {
-            ExpressiveConnectedToggleRow(
-                labels = listOf(
-                    "Drug Sheet (${chart.activeDrugSheet.size})",
-                    "Once Sheet (${chart.onceSheetMeds.size})"
-                ),
-                selectedIndex = if (activeSheet == MedicationSheetType.DRUG_SHEET) 0 else 1,
-                onSelect = { idx ->
-                    activeSheet = if (idx == 0) MedicationSheetType.DRUG_SHEET else MedicationSheetType.ONCE_SHEET
-                }
-            )
-        }
-
-        item {
+        item(key = "add_med_btn", contentType = "action") {
             Button(
                 onClick = { onAddDrug(activeSheet) },
                 shape = CircleShape,

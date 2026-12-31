@@ -68,9 +68,10 @@ import com.andalushospital.warddoctor.ui.theme.CardExpressiveShape
 fun HandoverAndTeamScreen(
     viewModel: WardViewModel,
     onOpenAiHub: () -> Unit,
+    onOpenAiPaperScan: () -> Unit = onOpenAiHub,
     onOpenResidentsSheet: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenCalculators: () -> Unit = {}
+    onOpenCalculators: () -> Unit
 ) {
     val context = LocalContext.current
     val prefs by viewModel.sessionPrefs.collectAsState()
@@ -142,7 +143,7 @@ fun HandoverAndTeamScreen(
                         icon = Icons.Rounded.CameraAlt,
                         containerColor = MaterialTheme.colorScheme.primaryContainer,
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        onClick = onOpenAiHub,
+                        onClick = onOpenAiPaperScan,
                         modifier = Modifier.weight(1f)
                     )
                     ExpressiveFeatureTile(
@@ -264,9 +265,12 @@ fun HandoverAndTeamScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedButton(
-                        enabled = prefs.hasAiConfigured && !aiState.isLoading,
-                        onClick = { viewModel.polishHandoverWithAi() },
+                    FilledTonalButton(
+                        enabled = !aiState.isLoading,
+                        onClick = {
+                            if (prefs.hasAiConfigured) viewModel.polishHandoverWithAi()
+                            else onOpenSettings()
+                        },
                         shape = CircleShape
                     ) {
                         if (aiState.isLoading && aiState.loadingLabel.contains("SBAR", true)) {
@@ -275,7 +279,7 @@ fun HandoverAndTeamScreen(
                             Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                         }
                         Spacer(Modifier.width(6.dp))
-                        Text(if (prefs.hasAiConfigured) "Polish with Gemini AI" else "Configure AI Key to Polish")
+                        Text(if (prefs.hasAiConfigured) "Polish with Clinical AI" else "Setup Free AI to Polish")
                     }
                     if (aiState.polishedSbar != null) {
                         TextButton(onClick = { viewModel.clearPolishedSbar() }) {

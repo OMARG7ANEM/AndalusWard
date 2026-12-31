@@ -236,16 +236,13 @@ fun OnCallResidentsSheet(
                 }
             }
 
-            if (aiState.isLoading && (aiState.loadingLabel.contains("Resident", true) || aiState.loadingLabel.contains("Consultant", true))) {
+            if (aiState.isLoading || (aiState.stepLog.isNotEmpty() && !aiState.isTestingConnection)) {
                 Spacer(Modifier.height(10.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth().padding(8.dp)
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Text(aiState.loadingLabel, style = MaterialTheme.typography.bodyMedium)
-                }
+                com.andalushospital.warddoctor.ui.components.ModelThinkingExpandableCard(
+                    aiState = aiState,
+                    onCancel = { viewModel.cancelAiRequest() },
+                    defaultExpandedWhenIdle = !aiState.error.isNullOrBlank()
+                )
             }
 
             aiState.error?.let { err ->
@@ -288,14 +285,28 @@ fun OnCallResidentsSheet(
                     onValueChange = { query = it },
                     placeholder = { Text("Filter by specialty or doctor...") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    shape = RoundedCornerShape(24.dp),
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
-                FilterChip(
-                    selected = showOnlyOnDuty,
+                Surface(
                     onClick = { showOnlyOnDuty = !showOnlyOnDuty },
-                    label = { Text(if (showOnlyOnDuty) "Today" else "All") }
-                )
+                    shape = RoundedCornerShape(24.dp),
+                    color = if (showOnlyOnDuty) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = if (showOnlyOnDuty) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.height(50.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 14.dp)
+                    ) {
+                        Text(
+                            text = if (showOnlyOnDuty) "Today" else "All",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(10.dp))
@@ -372,10 +383,17 @@ fun OnCallResidentsSheet(
                                     }
                                 }
 
-                                Switch(
-                                    checked = doc.isOnDutyToday,
-                                    onCheckedChange = { viewModel.toggleDoctorOnDuty(doc) }
-                                )
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Switch(
+                                        checked = doc.isOnDutyToday,
+                                        onCheckedChange = { viewModel.toggleDoctorOnDuty(doc) }
+                                    )
+                                    Text(
+                                        text = if (com.andalushospital.warddoctor.ui.i18n.L10n.isArabic) "نوبتجي" else "On Duty",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
