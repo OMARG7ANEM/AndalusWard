@@ -121,7 +121,14 @@ class AndalusWardUiJourneyTest {
         composeRule.waitForIdle()
 
         openSheetMenuItem("كروت الحالات التفصيلية")
+        assertTrue(composeRule.onAllNodesWithText("ورقة الدور").fetchSemanticsNodes().isNotEmpty())
         captureScreen("ar_01_floor_board_dark")
+
+        // Verify 1-tap return to Ward Sheet works cleanly (Trunk Test Q4 PASS — no navigation trap!)
+        composeRule.onNode(hasText("ورقة الدور", substring = false)).performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("تبليغ").fetchSemanticsNodes().isNotEmpty())
+        openSheetMenuItem("كروت الحالات التفصيلية")
 
         // 2. Room Grid Map (Doctor name visible on tiles!)
         composeRule.onNodeWithContentDescription("Switch List / Room Map").performClick()
@@ -186,11 +193,12 @@ class AndalusWardUiJourneyTest {
         composeRule.onNodeWithText("تم").performClick()
         composeRule.waitForIdle()
 
-        // 5. Ward Radar / To-Do (Arabic — Tasks + Paper Checkboxes!)
+        // 5. Ward Radar / To-Do (Arabic — Tasks + Paper Checkboxes + Ward Sheet return button!)
         composeRule.onNode(navTabMatcher("الدور")).performClick()
         composeRule.waitForIdle()
         openSheetMenuItem("رادار كل المهام")
         assertTrue(composeRule.onAllNodesWithText("رادار الدور").fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("ورقة الدور").fetchSemanticsNodes().isNotEmpty())
         captureScreen("ar_09_ward_radar_dark")
         composeRule.onNode(hasText("الورق (", substring = true)).performClick()
         composeRule.waitForIdle()
@@ -351,11 +359,12 @@ class AndalusWardUiJourneyTest {
         assertTrue(composeRule.onAllNodesWithText("Groq", substring = true).fetchSemanticsNodes().isNotEmpty())
         captureScreen("ar_11_settings_dark")
 
-        // Tap Gemini tab in Settings -> verify Gemini Helium GA + Gemini 4 Thinking Depth controls
+        // Tap Gemini tab in Settings -> verify Gemini Helium GA + Gemini 4 Thinking Depth + Backup Keys controls
         composeRule.onNode(hasText("Gemini مجاني", substring = true)).performClick()
         composeRule.waitForIdle()
         assertTrue(composeRule.onAllNodesWithText("Gemini Helium GA", substring = true).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeRule.onAllNodesWithText("عمق تفكير Gemini 4", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("مفاتيح Gemini احتياطية", substring = true).fetchSemanticsNodes().isNotEmpty())
         captureScreen("ar_11b_settings_gemini_dark")
 
         // 8. Back to Floor Board -> On-Call Team Sheet (Arabic)

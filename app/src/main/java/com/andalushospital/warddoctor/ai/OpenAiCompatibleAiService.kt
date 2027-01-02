@@ -131,30 +131,30 @@ internal class StreamThoughtAccumulator(
  */
 class OpenAiCompatibleAiService {
 
-    private val baseClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
+    private val baseClient = AiNetworkStack.createBaseClient(
+        connectSec = 10,
+        writeSec = 30,
+        readSec = 35
+    )
 
     private val quickClient = baseClient.newBuilder()
         .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(9, TimeUnit.SECONDS)
-        .callTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
         .build()
 
     private val streamClient = baseClient.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(28, TimeUnit.SECONDS) // Per SSE chunk — stalls fail fast!
-        .callTimeout(75, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS) // Per SSE chunk — stalls fail fast!
+        .callTimeout(90, TimeUnit.SECONDS)
         .build()
 
     private val whisperClient = baseClient.newBuilder()
         .connectTimeout(8, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .callTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
         .build()
 
     private val json = Json {
@@ -523,6 +523,7 @@ class OpenAiCompatibleAiService {
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
+                    AiNetworkStack.evictPool(streamClient)
                     val mapped = if (e is SocketTimeoutException || e.message.orEmpty().contains("timeout", ignoreCase = true)) {
                         SocketTimeoutException("${slot.provider.shortName} ($model) timed out.")
                     } else e
@@ -572,6 +573,7 @@ class OpenAiCompatibleAiService {
                                 if (cont.isActive) cont.resume(finalOut to accumulator.thinkingText.trim())
                             }
                         } catch (t: Throwable) {
+                            AiNetworkStack.evictPool(streamClient)
                             if (cont.isActive) cont.resumeWithException(t)
                         }
                     }

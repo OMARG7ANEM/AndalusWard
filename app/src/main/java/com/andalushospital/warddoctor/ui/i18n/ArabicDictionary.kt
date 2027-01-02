@@ -282,9 +282,9 @@ internal object ArabicDictionary {
         a("Hospital & Floors Setup", "إعداد المستشفى والأدوار")
 
         // ---- AI ----
-        a("Clinical AI", "الذكاء الاصطناعي"); a("AI Voice / Scan", "صوت / مسح بالـAI"); a("AI Voice", "صوت AI"); a("AI Import", "استيراد AI")
-        a("AI Scan / Voice Import", "استيراد بالمسح / الصوت"); a("AI Voice / Scan for Room", "صوت / مسح بالـAI للغرفة")
-        a("AI Paper Scan", "مسح ورق بالـAI"); a("Paper Scan", "مسح الورق"); a("Paste Text", "لصق نص"); a("Voice", "صوت")
+        a("Clinical AI", "الذكاء الاصطناعي"); a("AI Voice / Scan", "صوت / مسح ذكي"); a("AI Voice", "صوت ذكي"); a("AI Import", "استيراد ذكي")
+        a("AI Scan / Voice Import", "استيراد بالمسح / الصوت"); a("AI Voice / Scan for Room", "صوت / مسح ذكي للغرفة")
+        a("AI Paper Scan", "مسح الورق بالذكاء الاصطناعي"); a("Paper Scan", "مسح الورق"); a("Paste Text", "لصق نص"); a("Voice", "صوت")
         a("Handwritten OCR", "قراءة خط اليد"); a("Handwritten Paper Handover & Sheet Scanner", "قراءة ورق التسليم والشيتات بخط اليد")
         a("Capture Page", "تصوير صفحة"); a("Start Recording", "ابدأ التسجيل"); a("Stop Recording", "أوقف التسجيل"); a("Cancel Recording", "إلغاء التسجيل")
         a("Recording was empty — try holding slightly longer.", "التسجيل فاضي — جرّب تضغط أطول شوية.")
@@ -316,7 +316,7 @@ internal object ArabicDictionary {
         // ---- Long Descriptions & Subtitles ----
         a("Follow-ups, paperwork & pending orders", "متابعات، ورق لم يُكتب، وطلبات معلقة")
         a("Prioritizes Alerts, Critical, Post-ICU & OR patients automatically", "يرتب حالات التنبيهات والحرج وبعد العناية والعمليات تلقائياً")
-        a("Sign-under residents & backup specialty consultants (AI photo scan supported)", "نواب التوقيع واستشاريين التخصصات (يدعم تصوير الجدول بالـAI)")
+        a("Sign-under residents & backup specialty consultants (AI photo scan supported)", "نواب التوقيع واستشاريين التخصصات (يدعم تصوير الجدول بالذكاء الاصطناعي)")
         a("Sign-under residents by specialty • Copy name or dial in 1 tap", "نواب التخصصات للتوقيع • انسخ الاسم أو اتصل بضغطة")
         a("Specialty consultants for Consult Requests (with 1st/2nd call backup)", "استشاريين التخصصات لطلبات العرض (مع بديل أول وتاني)")
         a("Add your free Google AI Studio Gemini API key in Settings to unlock handwritten paper handover OCR and bilingual Arabic/English voice dictation.", "أضف مفتاح Gemini المجاني من الإعدادات لتشغيل قراءة الورق بخط اليد والأوامر الصوتية بالعربي والإنجليزي.")
@@ -331,7 +331,7 @@ internal object ArabicDictionary {
         a("Demo patients & rosters are preloaded so you can try every workflow. Clear them with 1 tap when you start your real hospital shift.", "البيانات التجريبية جاهزة لتجربة كل ميزات التطبيق. امسحها بضغطة واحدة عند بدء شيفتك الحقيقي.")
         a("This deletes only preloaded demo patients and demo doctors. Any real patients or doctors you added will remain untouched.", "يمسح المرضى والأطباء التجريبيين فقط. أي حالات أو دكاترة أضفتهم بنفسك سيظلون كما هم.")
         a("Extend any dropdown or quick-chip list in the app (Specialties, Shift Types, Drug Sheet, Once Sheet, Labs, Radiology, Blood, Events, Alert Tags) so any doctor at any hospital can tailor it.", "أضف اختياراتك الخاصة لأي قائمة سريعة (التخصصات، الأدوية، التحاليل، الأشعة، الدم، الأعراض) لتناسب مستشفاك.")
-        a("Tap + to admit a patient or use AI Voice / Scan to import the shift handover sheet.", "اضغط + لإدخال مريض أو استخدم الصوت/تصوير الورق بالـAI لاستيراد التسليم.")
+        a("Tap + to admit a patient or use AI Voice / Scan to import the shift handover sheet.", "اضغط + لإدخال مريض أو استخدم الصوت أو تصوير الورق الذكي لاستيراد التسليم.")
         a("Tap New Reminder to schedule a BP/RBS recheck, OR return, or doctor callback.", "اضغط 'تذكير جديد' لإضافة إعادة قياس ضغط/سكر أو متابعة عملية أو مكالمة دكتور.")
         a("No doctors listed yet. Tap 'Scan List' with a photo of today's hospital schedule or '+ Add' manually.", "مفيش دكاترة مضافين بعد. اضغط 'مسح الجدول بالكاميرا' أو '+ إضافة' يدوياً.")
         a("Record at least 2 vital readings to view BP / HR / SpO2 trends.", "سجّل قراءتين على الأقل لعرض منحنى الضغط والنبض والأكسجين.")

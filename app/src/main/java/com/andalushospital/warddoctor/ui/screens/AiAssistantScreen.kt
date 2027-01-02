@@ -288,7 +288,7 @@ fun AiAssistantScreen(
                     defaultExpandedWhenIdle = !aiState.error.isNullOrBlank()
                 )
 
-                // Actionable Error Card with expandable raw technical details, 1-tap Copy Error, and Try Next Provider!
+                // Actionable Error Card with expandable raw technical details, 1-tap Copy Error, Retry Fast (LOW), and Try Next Provider!
                 (aiState.error ?: voiceError)?.let { err ->
                     AiActionableErrorCard(
                         errorText = err,
@@ -298,6 +298,10 @@ fun AiAssistantScreen(
                         onRetryNextProvider = { nextProv ->
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             viewModel.retryLastAiWithProvider(nextProv)
+                        },
+                        onRetryLowDepth = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.retryLastAiWithLowDepth()
                         },
                         onOpenSettings = onOpenAiSettings
                     )
@@ -509,12 +513,24 @@ fun AiAssistantScreen(
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text(
-                                            text = "🎯 ${if (ar) selectedPaperSkill.shortHintAr else selectedPaperSkill.shortHintEn}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = if (ar) selectedPaperSkill.shortHintAr else selectedPaperSkill.shortHintEn,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
                                     }
                                 }
 
@@ -555,7 +571,7 @@ fun AiAssistantScreen(
                                     onValueChange = { paperNote = it },
                                     label = {
                                         Text(
-                                            if (ar) "ملاحظة للـ AI عن الورقة (اختياري)"
+                                            if (ar) "ملاحظة للذكاء الاصطناعي عن الورقة (اختياري)"
                                             else "Note for AI about this sheet (optional)"
                                         )
                                     },
@@ -583,13 +599,17 @@ fun AiAssistantScreen(
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.SpaceBetween
                                             ) {
-                                                Text("Page ${idx + 1} (${uri.lastPathSegment?.takeLast(22) ?: "Image"})", style = MaterialTheme.typography.bodySmall)
-                                                IconButton(onClick = { scannedUris.removeAt(idx) }, modifier = Modifier.size(28.dp)) {
-                                                    Icon(Icons.Default.Delete, contentDescription = "Remove", modifier = Modifier.size(18.dp))
+                                                Text(
+                                                    "Page ${idx + 1} (${uri.lastPathSegment?.takeLast(22) ?: "Image"})",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                IconButton(onClick = { scannedUris.removeAt(idx) }, modifier = Modifier.size(48.dp)) {
+                                                    Icon(Icons.Default.Delete, contentDescription = "Remove", modifier = Modifier.size(20.dp))
                                                 }
                                             }
                                         }

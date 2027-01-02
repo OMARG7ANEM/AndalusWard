@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -18,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -70,7 +72,8 @@ import com.andalushospital.warddoctor.ui.theme.ClinicalPalette
 fun TasksAndRadarScreen(
     viewModel: WardViewModel,
     onOpenPatient: (Long) -> Unit,
-    onOpenResidentsSheet: () -> Unit
+    onOpenResidentsSheet: () -> Unit,
+    onBackToSheet: (() -> Unit)? = null
 ) {
     val activeFloor by viewModel.activeFloor.collectAsState()
     val tasks by viewModel.activeFloorTasks.collectAsState()
@@ -123,18 +126,62 @@ fun TasksAndRadarScreen(
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .statusBarsPadding()
     ) {
-        // 1. EXPRESSIVE HEADER
+        // 1. TOP NAVIGATION BAR (Clear 1-tap return to Ward Sheet — Trunk Test Q4 PASS)
+        if (onBackToSheet != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Surface(
+                    onClick = onBackToSheet,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.heightIn(min = 44.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = if (ar) "العودة لورقة الدور" else "Back to Ward Sheet",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (ar) "ورقة الدور" else "Ward Sheet",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+                ExpressiveTonalIconButton(
+                    icon = Icons.Rounded.Badge,
+                    contentDescription = "On-Call Team",
+                    onClick = onOpenResidentsSheet,
+                    circular = true
+                )
+            }
+        }
+
+        // 1b. EXPRESSIVE HEADER
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+                .padding(start = 20.dp, end = 16.dp, top = if (onBackToSheet != null) 4.dp else 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Ward Radar",
-                    style = MaterialTheme.typography.headlineLarge,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
@@ -143,12 +190,14 @@ fun TasksAndRadarScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            ExpressiveTonalIconButton(
-                icon = Icons.Rounded.Badge,
-                contentDescription = "On-Call Team",
-                onClick = onOpenResidentsSheet,
-                circular = true
-            )
+            if (onBackToSheet == null) {
+                ExpressiveTonalIconButton(
+                    icon = Icons.Rounded.Badge,
+                    contentDescription = "On-Call Team",
+                    onClick = onOpenResidentsSheet,
+                    circular = true
+                )
+            }
         }
 
         // 2. PIXELPLAYER CONNECTED TOGGLE TABS
@@ -337,8 +386,8 @@ fun TasksAndRadarScreen(
                                                 }
                                             }
                                         }
-                                        IconButton(onClick = { viewModel.deleteTask(task) }, modifier = Modifier.size(30.dp)) {
-                                            Icon(Icons.Rounded.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp))
+                                        IconButton(onClick = { viewModel.deleteTask(task) }, modifier = Modifier.size(44.dp)) {
+                                            Icon(Icons.Rounded.Delete, contentDescription = "Delete", modifier = Modifier.size(19.dp))
                                         }
                                     }
                                 }

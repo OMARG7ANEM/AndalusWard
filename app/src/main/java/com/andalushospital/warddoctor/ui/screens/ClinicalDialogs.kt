@@ -1175,8 +1175,8 @@ fun DoctorCallDispatcherDialog(
                                         style = MaterialTheme.typography.labelMedium,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    IconButton(onClick = { queuedOrders.removeAt(i) }, modifier = Modifier.size(26.dp)) {
-                                        Icon(Icons.Default.Delete, contentDescription = "Remove", modifier = Modifier.size(16.dp))
+                                    IconButton(onClick = { queuedOrders.removeAt(i) }, modifier = Modifier.size(44.dp)) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Remove", modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }

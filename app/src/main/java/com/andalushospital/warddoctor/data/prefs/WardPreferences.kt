@@ -39,6 +39,7 @@ data class WardSessionPrefs(
     val autoFailoverEnabled: Boolean = true,
     val aiThinkingDepth: AiThinkingDepth = AiThinkingDepth.MEDIUM,
     val geminiApiKey: String = "",
+    val geminiBackupApiKeys: String = "",
     val geminiModel: String = DEFAULT_GEMINI_MODEL,
     val groqApiKey: String = "",
     val groqModel: String = AiProvider.GROQ.defaultVisionModel,
@@ -56,6 +57,20 @@ data class WardSessionPrefs(
 ) {
     val activeShiftDisplayLabel: String
         get() = customShiftLabel.ifBlank { shiftType.label }
+
+    /** Parses optional backup Gemini API keys (from separate free Google AI Studio projects) for automatic 429/503 rotation. */
+    fun backupGeminiApiKeysList(): List<String> = geminiBackupApiKeys
+        .split('\n', ',', ';', ' ')
+        .map { it.trim().trim('"', '\'') }
+        .filter { it.length >= 8 && it != geminiApiKey.trim() }
+        .distinct()
+        .take(4)
+
+    fun allGeminiApiKeys(): List<String> = buildList {
+        val primary = geminiApiKey.trim().trim('"', '\'')
+        if (primary.length >= 8) add(primary)
+        addAll(backupGeminiApiKeysList())
+    }.distinct()
 
     fun slotFor(provider: AiProvider): ProviderSlotConfig = when (provider) {
         AiProvider.GROQ -> ProviderSlotConfig(AiProvider.GROQ, groqApiKey, groqModel)
@@ -118,6 +133,7 @@ class WardPreferences(private val context: Context) {
         val AUTO_FAILOVER_ENABLED = booleanPreferencesKey("ai_auto_failover")
         val AI_THINKING_DEPTH = stringPreferencesKey("ai_thinking_depth")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
+        val GEMINI_BACKUP_API_KEYS = stringPreferencesKey("gemini_backup_api_keys")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
         val GROQ_API_KEY = stringPreferencesKey("groq_api_key")
         val GROQ_MODEL = stringPreferencesKey("groq_model")
@@ -183,6 +199,7 @@ class WardPreferences(private val context: Context) {
             autoFailoverEnabled = p[Keys.AUTO_FAILOVER_ENABLED] ?: true,
             aiThinkingDepth = AiThinkingDepth.fromId(p[Keys.AI_THINKING_DEPTH]),
             geminiApiKey = geminiKey,
+            geminiBackupApiKeys = p[Keys.GEMINI_BACKUP_API_KEYS] ?: "",
             geminiModel = resolvedGeminiModel,
             groqApiKey = groqKey,
             groqModel = p[Keys.GROQ_MODEL]?.takeIf { it.isNotBlank() } ?: AiProvider.GROQ.defaultVisionModel,
@@ -268,6 +285,16 @@ class WardPreferences(private val context: Context) {
 
     suspend fun setAiThinkingDepth(depth: AiThinkingDepth) {
         context.wardDataStore.edit { p -> p[Keys.AI_THINKING_DEPTH] = depth.id }
+    }
+
+    suspend fun setGeminiBackupApiKeys(rawKeys: String) {
+        val cleaned = rawKeys
+            .split('\n', ',', ';')
+            .map { it.trim().trim('"', '\'') }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString("\n")
+        context.wardDataStore.edit { p -> p[Keys.GEMINI_BACKUP_API_KEYS] = cleaned }
     }
 
     suspend fun setProviderConfig(

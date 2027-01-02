@@ -103,6 +103,7 @@ fun SettingsAndCustomizationScreen(
     var editingProvider by remember(prefs.effectiveActiveProvider) { mutableStateOf(prefs.effectiveActiveProvider) }
     val activeProviderSlot = prefs.slotFor(editingProvider)
     var apiKey by remember(editingProvider, activeProviderSlot.apiKey) { mutableStateOf(activeProviderSlot.apiKey) }
+    var geminiBackupKeys by remember(prefs.geminiBackupApiKeys) { mutableStateOf(prefs.geminiBackupApiKeys) }
     var selectedModel by remember(editingProvider, activeProviderSlot.model) { mutableStateOf(activeProviderSlot.effectiveModel) }
     var customBaseUrl by remember(editingProvider, activeProviderSlot.baseUrl) { mutableStateOf(activeProviderSlot.baseUrl) }
     var showApiKeyPlain by remember { mutableStateOf(false) }
@@ -394,10 +395,70 @@ fun SettingsAndCustomizationScreen(
                     )
 
                     if (editingProvider == AiProvider.GEMINI) {
+                        val backupCount = geminiBackupKeys
+                            .split('\n', ',', ';')
+                            .map { it.trim().trim('"', '\'') }
+                            .filter { it.length >= 8 }
+                            .distinct()
+                            .size
                         com.andalushospital.warddoctor.ui.components.AiThinkingDepthBar(
                             selectedDepth = prefs.aiThinkingDepth,
                             onSelectDepth = { viewModel.setAiThinkingDepth(it) }
                         )
+                        OutlinedTextField(
+                            value = geminiBackupKeys,
+                            onValueChange = { geminiBackupKeys = it },
+                            label = {
+                                Text(
+                                    if (ar) {
+                                        if (backupCount > 0) "مفاتيح Gemini احتياطية ($backupCount مضاف — سطر لكل مفتاح)"
+                                        else "مفاتيح Gemini احتياطية (من مشاريع مجانية أخرى — اختياري)"
+                                    } else {
+                                        if (backupCount > 0) "Backup Gemini API Keys ($backupCount configured, 1/line)"
+                                        else "Backup Gemini API Keys (separate free projects — optional)"
+                                    }
+                                )
+                            },
+                            placeholder = {
+                                Text(
+                                    if (ar) "الصق مفتاحاً إضافياً في كل سطر من مشروع AI Studio مختلف..."
+                                    else "Paste 1 key per line from separate Google AI Studio projects..."
+                                )
+                            },
+                            visualTransformation = if (showApiKeyPlain) VisualTransformation.None else PasswordVisualTransformation(),
+                            minLines = 2,
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = if (ar) "كيف ترفع التوافر مجاناً وتمنع التوقف:" else "How to maximize free availability:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = if (ar) {
+                                        "• كل مشروع مجاني منفصل في AI Studio له حصة مستقلة — عند إضافة مفتاح احتياطي يدور التطبيق تلقائياً على نفس الموديل (Helium/Hydrogen) قبل التحويل للبديل.\n" +
+                                            "• تنبيه مهم: اشتراك Google AI Pro يخص تطبيق Gemini فقط ولا يُرقّي مفتاح AI Studio API تلقائياً — لرفع الحصة الرسمية على نفس المفتاح يلزم تفعيل Billing Tier 1 في AI Studio أو إضافة Groq المجاني كبديل."
+                                    } else {
+                                        "• Each separate free Google AI Studio project gets independent quota — backup keys auto-rotate on the same model (Helium/Hydrogen) on 429/503.\n" +
+                                            "• Note: Consumer Google AI Pro does not upgrade AI Studio API quota; link Cloud Billing (Tier 1) in AI Studio or add free Groq failover."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
 
                     val isTestingThis = aiState.isLoading && aiState.isTestingConnection
@@ -411,6 +472,9 @@ fun SettingsAndCustomizationScreen(
                                     baseUrl = customBaseUrl,
                                     makeActive = true
                                 )
+                                if (editingProvider == AiProvider.GEMINI) {
+                                    viewModel.setGeminiBackupApiKeys(geminiBackupKeys)
+                                }
                             },
                             shape = CircleShape,
                             modifier = Modifier.weight(1f)
@@ -431,12 +495,17 @@ fun SettingsAndCustomizationScreen(
                                 enabled = apiKey.isNotBlank() && !aiState.isLoading,
                                 onClick = {
                                     viewModel.saveProviderConfig(editingProvider, apiKey, selectedModel, customBaseUrl, makeActive = true)
+                                    if (editingProvider == AiProvider.GEMINI) {
+                                        viewModel.setGeminiBackupApiKeys(geminiBackupKeys)
+                                    }
                                     viewModel.testProviderConnection(editingProvider, apiKey, selectedModel, customBaseUrl)
                                 },
                                 shape = CircleShape,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text(if (ar) "اختبار سريع ⚡" else "Quick Test ⚡")
+                                Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(if (ar) "اختبار سريع" else "Quick Test")
                             }
                         }
                     }
@@ -481,7 +550,7 @@ fun SettingsAndCustomizationScreen(
                                         contentColor = MaterialTheme.colorScheme.primary
                                     ) {
                                         Text(
-                                            if (ar) "📋 نسخ تفاصيل الخطأ" else "📋 Copy Full Error",
+                                            if (ar) "نسخ تفاصيل الخطأ" else "Copy Full Error",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -679,8 +748,8 @@ fun SettingsAndCustomizationScreen(
                                             if (opt.secondaryValue.isNotBlank()) "${opt.label} (${opt.secondaryValue})" else opt.label,
                                             style = MaterialTheme.typography.labelMedium
                                         )
-                                        IconButton(onClick = { viewModel.deleteCustomOption(opt) }, modifier = Modifier.size(24.dp)) {
-                                            Icon(Icons.Default.Delete, contentDescription = "Remove", modifier = Modifier.size(14.dp))
+                                        IconButton(onClick = { viewModel.deleteCustomOption(opt) }, modifier = Modifier.size(40.dp)) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Remove", modifier = Modifier.size(16.dp))
                                         }
                                     }
                                 }

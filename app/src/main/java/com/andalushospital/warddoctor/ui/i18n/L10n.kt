@@ -147,7 +147,7 @@ object L10n {
             return "جاري قراءة ${it.groupValues[1]} صفحة بخط اليد بدقة..."
         }
         pagesReadyRegex.matchEntire(trimmed)?.let {
-            return "${it.groupValues[1]} صفحة جاهزة للقراءة بالـAI:"
+            return "${it.groupValues[1]} صفحة جاهزة للقراءة الذكية:"
         }
         analyzeSheetsRegex.matchEntire(trimmed)?.let {
             return "تحليل ${it.groupValues[1]} صفحة بالذكاء الاصطناعي"

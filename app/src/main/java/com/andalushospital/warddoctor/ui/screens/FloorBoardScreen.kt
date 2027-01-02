@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -35,6 +36,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -65,6 +67,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import com.andalushospital.warddoctor.ui.i18n.L10n
 import com.andalushospital.warddoctor.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -112,7 +115,8 @@ fun FloorBoardScreen(
     onOpenPatient: (Long) -> Unit,
     onOpenAiHub: (Int?) -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenResidentsSheet: () -> Unit
+    onOpenResidentsSheet: () -> Unit,
+    onBackToSheet: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val prefs by viewModel.sessionPrefs.collectAsState()
@@ -212,11 +216,63 @@ fun FloorBoardScreen(
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .statusBarsPadding()
     ) {
-        // 1. BOLD EXPRESSIVE HEADER (Aligned, spacious, zero clutter)
+        // 1. TOP NAVIGATION BAR (Unmistakable 1-tap return to Ward Sheet — Trunk Test Q4 PASS)
+        val ar = L10n.isArabic
+        if (onBackToSheet != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Surface(
+                    onClick = onBackToSheet,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.heightIn(min = 44.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = if (ar) "العودة لورقة الدور" else "Back to Ward Sheet",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (ar) "ورقة الدور" else "Ward Sheet",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ExpressiveTonalIconButton(
+                        icon = Icons.Rounded.Badge,
+                        contentDescription = "On-Call Residents & Consultants",
+                        onClick = onOpenResidentsSheet,
+                        circular = true
+                    )
+                    ExpressiveTonalIconButton(
+                        icon = Icons.Rounded.Settings,
+                        contentDescription = "Settings & Customization",
+                        onClick = onOpenSettings,
+                        circular = true
+                    )
+                }
+            }
+        }
+
+        // 1b. BOLD EXPRESSIVE FLOOR TITLE HEADER (Full width, clear view badge, zero clutter)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 10.dp),
+                .padding(start = 20.dp, end = 16.dp, top = if (onBackToSheet != null) 4.dp else 12.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -227,20 +283,28 @@ fun FloorBoardScreen(
                     .clickable { showShiftSheet = true }
                     .padding(vertical = 2.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Text(
                         text = activeFloor.title,
-                        style = MaterialTheme.typography.headlineLarge,
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.width(4.dp))
                     Icon(
                         Icons.Rounded.KeyboardArrowDown,
                         contentDescription = "Switch Floor or Shift",
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(24.dp)
+                    )
+                    ClinicalPill(
+                        text = if (ar) "كروت الحالات" else "Cards",
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                 }
                 val paperPending = activeFloorStats?.unchartedPaperCount ?: 0
@@ -258,21 +322,22 @@ fun FloorBoardScreen(
                 )
             }
 
-            Spacer(Modifier.width(8.dp))
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                ExpressiveTonalIconButton(
-                    icon = Icons.Rounded.Badge,
-                    contentDescription = "On-Call Residents & Consultants",
-                    onClick = onOpenResidentsSheet,
-                    circular = true
-                )
-                ExpressiveTonalIconButton(
-                    icon = Icons.Rounded.Settings,
-                    contentDescription = "Settings & Customization",
-                    onClick = onOpenSettings,
-                    circular = true
-                )
+            if (onBackToSheet == null) {
+                Spacer(Modifier.width(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ExpressiveTonalIconButton(
+                        icon = Icons.Rounded.Badge,
+                        contentDescription = "On-Call Residents & Consultants",
+                        onClick = onOpenResidentsSheet,
+                        circular = true
+                    )
+                    ExpressiveTonalIconButton(
+                        icon = Icons.Rounded.Settings,
+                        contentDescription = "Settings & Customization",
+                        onClick = onOpenSettings,
+                        circular = true
+                    )
+                }
             }
         }
 

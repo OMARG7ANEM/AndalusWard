@@ -302,6 +302,28 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setGeminiBackupApiKeys(rawKeys: String) {
+        viewModelScope.launch {
+            preferences.setGeminiBackupApiKeys(rawKeys)
+            val count = rawKeys
+                .split('\n', ',', ';')
+                .map { it.trim().trim('"', '\'') }
+                .filter { it.length >= 8 }
+                .distinct()
+                .size
+            val ar = sessionPrefs.value.appLanguage != "en"
+            showMessage(
+                if (ar) {
+                    if (count > 0) "تم حفظ $count مفتاح Gemini احتياطي للتبديل التلقائي ✓"
+                    else "تم مسح مفاتيح Gemini الاحتياطية"
+                } else {
+                    if (count > 0) "Saved $count backup Gemini key(s) for auto-rotation ✓"
+                    else "Cleared backup Gemini keys"
+                }
+            )
+        }
+    }
+
     fun saveGeminiConfig(apiKey: String, model: String) {
         saveProviderConfig(AiProvider.GEMINI, apiKey, model, makeActive = true)
     }
@@ -557,6 +579,16 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         lastAiRetryRunner?.invoke(provider)
     }
 
+    /** Switches Gemini thinking depth to LOW (fast + MEDIA_RESOLUTION_MEDIUM) and immediately retries the last AI request. */
+    fun retryLastAiWithLowDepth() {
+        viewModelScope.launch {
+            preferences.setAiThinkingDepth(com.andalushospital.warddoctor.ai.AiThinkingDepth.LOW)
+            // Brief yield so StateFlow reflects LOW before runner reads sessionPrefs.value
+            kotlinx.coroutines.delay(60)
+            lastAiRetryRunner?.invoke(null)
+        }
+    }
+
     fun fetchProviderModels(provider: AiProvider, apiKey: String, baseUrl: String = "") {
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
@@ -684,7 +716,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         val combined = buildString {
-            appendLine("=== Andalus Ward v1.5.0 AI Diagnostic ===")
+            appendLine("=== Andalus Ward v1.6.0 AI Diagnostic ===")
             appendLine("Provider: ${provider.shortName} | Model: $model")
             appendLine("Steps:")
             steps.forEach { appendLine("  - $it") }
@@ -743,7 +775,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                     lastUsedModel = "",
                     loadingLabel = "جاري تجهيز ${uris.size} صفحة للقراءة الطبية...",
                     thinkingText = "",
-                    stepLog = listOf("📷 تحضير ${uris.size} صورة بوضوح عالٍ (1600px — ${paperSkill.labelAr})"),
+                    stepLog = listOf("تحضير ${uris.size} صورة بوضوح عالٍ (1440px — ${paperSkill.labelAr})"),
                     outputChars = 0,
                     lastDurationSec = null,
                     canRetryLastRequest = true,

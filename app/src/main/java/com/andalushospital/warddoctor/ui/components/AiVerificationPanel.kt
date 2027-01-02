@@ -847,7 +847,7 @@ fun OrganizedAiConfirmationPanel(
                                                         Text("⚠️ $it", style = MaterialTheme.typography.labelSmall, color = ClinicalPalette.criticalFg, fontWeight = FontWeight.Bold)
                                                     }
                                                 }
-                                                IconButton(onClick = { editingMed = !editingMed }, modifier = Modifier.size(36.dp)) {
+                                                IconButton(onClick = { editingMed = !editingMed }, modifier = Modifier.size(44.dp)) {
                                                     Icon(
                                                         if (editingMed) Icons.Default.CheckCircle else Icons.Default.Edit,
                                                         contentDescription = "Edit",
@@ -976,7 +976,7 @@ fun OrganizedAiConfirmationPanel(
                                                         Text("⚠️ $it", style = MaterialTheme.typography.labelSmall, color = ClinicalPalette.criticalFg)
                                                     }
                                                 }
-                                                IconButton(onClick = { editingOrder = !editingOrder }, modifier = Modifier.size(36.dp)) {
+                                                IconButton(onClick = { editingOrder = !editingOrder }, modifier = Modifier.size(44.dp)) {
                                                     Icon(
                                                         if (editingOrder) Icons.Default.CheckCircle else Icons.Default.Edit,
                                                         contentDescription = "Edit",
@@ -1074,7 +1074,7 @@ fun OrganizedAiConfirmationPanel(
                                                         Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                                     }
                                                 }
-                                                IconButton(onClick = { editingEv = !editingEv }, modifier = Modifier.size(36.dp)) {
+                                                IconButton(onClick = { editingEv = !editingEv }, modifier = Modifier.size(44.dp)) {
                                                     Icon(
                                                         if (editingEv) Icons.Default.CheckCircle else Icons.Default.Edit,
                                                         contentDescription = "Edit",
@@ -1160,7 +1160,7 @@ fun OrganizedAiConfirmationPanel(
                                                         Text(task.details, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                                     }
                                                 }
-                                                IconButton(onClick = { editingTask = !editingTask }, modifier = Modifier.size(36.dp)) {
+                                                IconButton(onClick = { editingTask = !editingTask }, modifier = Modifier.size(44.dp)) {
                                                     Icon(
                                                         if (editingTask) Icons.Default.CheckCircle else Icons.Default.Edit,
                                                         contentDescription = "Edit",
@@ -1473,7 +1473,7 @@ private fun VitalsConfirmTile(
                         Text("⚠️ $it", style = MaterialTheme.typography.labelSmall, color = ClinicalPalette.criticalFg, fontWeight = FontWeight.Bold)
                     }
                 }
-                IconButton(onClick = { editing = !editing }, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = { editing = !editing }, modifier = Modifier.size(44.dp)) {
                     Icon(
                         if (editing) Icons.Default.CheckCircle else Icons.Default.Edit,
                         contentDescription = "Edit",

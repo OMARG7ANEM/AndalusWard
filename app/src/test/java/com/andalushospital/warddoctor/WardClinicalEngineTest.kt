@@ -936,8 +936,173 @@ class WardClinicalEngineTest {
         )
         assertTrue(onceSkill.contains("ONCE_SHEET"))
         assertTrue(onceSkill.contains("توقيع الطبيب"))
+        // v1.6.0 slimmed AUTO_DETECT prompt stays lean for free-tier TPM budget
+        assertTrue("Slimmed AUTO_DETECT should stay under 16 KB (was ${auto1.length})", auto1.length < 16_000)
+    }
+
+    @Test
+    fun jsonAutoRepair_recoversExactHeliumMissingCommaAndTruncatedEof() {
+        val service = GeminiClinicalService()
+
+        // 1) Exact live v1.5.0 gemini-helium offset-8595 failure: missing comma between two room objects (`}\n        {`)
+        val missingCommaJson = """
+            {
+              "sourceMode": "PAPER_SCAN",
+              "transcriptOrOcrSummary": "ورقة الدور الخامس",
+              "roomUpdates": [
+                {
+                  "roomNumber": 506,
+                  "patientName": "أميرة سعيد",
+                  "attendingDoctor": "Dr. Wahid Shouman",
+                  "vitals": { "spo2": 93 },
+                  "warningNote": null
+                }
+                {
+                  "roomNumber": 507,
+                  "patientName": "محمود حسن",
+                  "attendingDoctor": "Dr. Mohamed Ahmed El-Marakbi",
+                  "warningNote": null
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsedMissingComma = service.parseExtractionJson(missingCommaJson, "PAPER_SCAN")
+        assertEquals(2, parsedMissingComma.roomUpdates.size)
+        assertEquals(506, parsedMissingComma.roomUpdates[0].roomNumber)
+        assertEquals(93, parsedMissingComma.roomUpdates[0].vitals?.spo2)
+        assertEquals(507, parsedMissingComma.roomUpdates[1].roomNumber)
+        assertEquals("Dr. Mohamed Ahmed El-Marakbi", parsedMissingComma.roomUpdates[1].attendingDoctor)
+
+        // 2) Truncated EOF right after `"warningNote": null\n        }` (missing closing `]}`)
+        val truncatedEofJson = """
+            {
+              "sourceMode": "PAPER_SCAN",
+              "roomUpdates": [
+                {
+                  "roomNumber": 501,
+                  "patientName": "أحمد محمود",
+                  "diagnosis": "NSTEMI",
+                  "warningNote": null
+                }
+        """.trimIndent()
+        val parsedTruncated = service.parseExtractionJson(truncatedEofJson, "PAPER_SCAN")
+        assertEquals(1, parsedTruncated.roomUpdates.size)
+        assertEquals(501, parsedTruncated.roomUpdates[0].roomNumber)
+        assertEquals("أحمد محمود", parsedTruncated.roomUpdates[0].patientName)
+
+        // 3) Truncated mid-string + dangling key + trailing comma + unescaped newline inside Arabic text
+        val messyMidStream = """
+            {
+              "roomUpdates": [
+                {
+                  "roomNumber": 615,
+                  "patientName": "مريم حسن
+            السيد",
+                  "diagnosis": "PROM",
+                },
+                {
+                  "roomNumber": 616,
+                  "patientName": "فاطمة علي",
+                  "diagnosis": "Post-op
+        """.trimIndent()
+        val parsedMessy = service.parseExtractionJson(messyMidStream, "PAPER_SCAN")
+        assertEquals(2, parsedMessy.roomUpdates.size)
+        assertEquals(615, parsedMessy.roomUpdates[0].roomNumber)
+        assertEquals(616, parsedMessy.roomUpdates[1].roomNumber)
+        assertEquals("Post-op", parsedMessy.roomUpdates[1].diagnosis)
+    }
+
+    @Test
+    fun clinicalJsonSanitizer_handlesArraysInStringFieldsScalarsInListsAndEmptyVitalsArray() {
+        val service = GeminiClinicalService()
+        val messySchemaJson = """
+            {
+              "sourceMode": "PAPER_SCAN",
+              "roomUpdates": [
+                {
+                  "roomNumber": "٦١٥",
+                  "patientName": "سارة علي",
+                  "allergies": ["Penicillin", "Sulfa"],
+                  "medicationsToStop": "Clexane 60mg",
+                  "vitals": [],
+                  "isNpo": "نعم",
+                  "overwriteExistingFields": null
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = service.parseExtractionJson(messySchemaJson, "PAPER_SCAN")
+        assertEquals(1, parsed.roomUpdates.size)
+        val r = parsed.roomUpdates.first()
+        assertEquals(615, r.roomNumber)
+        assertEquals("Penicillin, Sulfa", r.allergies)
+        assertEquals(listOf("Clexane 60mg"), r.medicationsToStop)
+        assertEquals(null, r.vitals)
+        assertEquals(true, r.isNpo)
+        assertEquals(false, r.overwriteExistingFields)
+    }
+
+    @Test
+    fun aiModelHealthTracker_coolsDownAndPrioritizesHealthyBackupSlots() {
+        val tracker = com.andalushospital.warddoctor.ai.AiModelHealthTracker
+        tracker.clearAll()
+        val now = 1_000_000L
+        val slotKey1 = tracker.slotKey("gemini", "k1", "gemini-helium")
+        val slotKey2 = tracker.slotKey("gemini", "k2", "gemini-helium")
+        val slotFlash = tracker.slotKey("gemini", "k1", "gemini-flash-latest")
+
+        tracker.recordRateLimit(slotKey1, isDailyQuota = false, nowMs = now)
+        assertTrue(tracker.isCoolingDown(slotKey1, nowMs = now + 10_000L))
+        assertFalse(tracker.isCoolingDown(slotKey2, nowMs = now + 10_000L))
+
+        val reordered = tracker.prioritizeHealthy(listOf(slotKey1, slotKey2, slotFlash), { it }, nowMs = now + 10_000L)
+        assertEquals(listOf(slotKey2, slotFlash, slotKey1), reordered)
+
+        // Auto-recovers after 65s cooldown expires
+        assertFalse(tracker.isCoolingDown(slotKey1, nowMs = now + 70_000L))
+
+        // Transient 503 overload clears immediately on recordSuccess
+        tracker.recordTransientOverload(slotKey2, nowMs = now)
+        assertTrue(tracker.isCoolingDown(slotKey2, nowMs = now + 5_000L))
+        tracker.recordSuccess(slotKey2)
+        assertFalse(tracker.isCoolingDown(slotKey2, nowMs = now + 5_000L))
+        tracker.clearAll()
+    }
+
+    @Test
+    fun backupGeminiApiKeys_parseDeduplicateAndLowDepthSendsMediaResolutionMedium() {
+        val prefs = com.andalushospital.warddoctor.data.prefs.WardSessionPrefs(
+            geminiApiKey = "AIzaPrimaryKey12345",
+            geminiBackupApiKeys = "AIzaBackupKeyOne123\nAIzaPrimaryKey12345, AIzaBackupKeyTwo456; short"
+        )
+        assertEquals(listOf("AIzaBackupKeyOne123", "AIzaBackupKeyTwo456"), prefs.backupGeminiApiKeysList())
+        assertEquals(
+            listOf("AIzaPrimaryKey12345", "AIzaBackupKeyOne123", "AIzaBackupKeyTwo456"),
+            prefs.allGeminiApiKeys()
+        )
+
+        val imageParts = kotlinx.serialization.json.buildJsonArray {
+            add(kotlinx.serialization.json.buildJsonObject { put("text", kotlinx.serialization.json.JsonPrimitive("scan")) })
+            add(kotlinx.serialization.json.buildJsonObject {
+                put("inline_data", kotlinx.serialization.json.buildJsonObject {
+                    put("mime_type", kotlinx.serialization.json.JsonPrimitive("image/jpeg"))
+                    put("data", kotlinx.serialization.json.JsonPrimitive("AAAA"))
+                })
+            })
+        }
+        val lowImgPayload = GeminiClinicalService.buildStreamPayload(
+            model = "gemini-helium",
+            systemInstruction = "SKILLS",
+            parts = imageParts,
+            expectJson = true,
+            thinkingDepth = com.andalushospital.warddoctor.ai.AiThinkingDepth.LOW,
+            stage = 0
+        ).toString()
+        assertTrue(lowImgPayload.contains("\"mediaResolution\":\"MEDIA_RESOLUTION_MEDIUM\""))
+        assertTrue(lowImgPayload.contains("\"thinkingLevel\":\"LOW\""))
     }
 }
+
 
 
 

@@ -501,6 +501,53 @@ fun ModelThinkingExpandableCard(
                 ) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
+                    // HIG 3-Stage Live Progress Indicator (Prepare -> Think -> Organize)
+                    if (aiState.isLoading) {
+                        val activeStage = when {
+                            aiState.outputChars > 0 -> 2
+                            aiState.thinkingText.isNotBlank() -> 1
+                            else -> 0
+                        }
+                        val stages = if (ar) {
+                            listOf("1. اتصال ورفع", "2. تفكير الموديل", "3. تنظيم الحالات")
+                        } else {
+                            listOf("1. Connect", "2. Thinking", "3. Organizing")
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            stages.forEachIndexed { idx, label ->
+                                val reached = idx <= activeStage
+                                val isCurrent = idx == activeStage
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = when {
+                                        isCurrent -> MaterialTheme.colorScheme.primary
+                                        reached -> MaterialTheme.colorScheme.secondaryContainer
+                                        else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+                                    },
+                                    contentColor = when {
+                                        isCurrent -> MaterialTheme.colorScheme.onPrimary
+                                        reached -> MaterialTheme.colorScheme.onSecondaryContainer
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // Live Model & Streaming Stats Strip
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -511,15 +558,26 @@ fun ModelThinkingExpandableCard(
                             if (aiState.isLoading) aiState.activeModelLabel
                             else aiState.lastUsedModel.ifBlank { aiState.activeModelLabel }
                         ).substringAfterLast('/')
-                        Text(
-                            text = "🤖 $modelDisplay",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                             modifier = Modifier.weight(1f)
-                        )
+                        ) {
+                            Icon(
+                                Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = modelDisplay,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         if (aiState.outputChars > 0) {
                             ClinicalPill(
                                 text = if (ar) "تم استلام ${aiState.outputChars} حرف" else "${aiState.outputChars} chars received",
@@ -604,12 +662,12 @@ fun ModelThinkingExpandableCard(
                                 val displayThought = when {
                                     aiState.thinkingText.isNotBlank() -> aiState.thinkingText
                                     aiState.isLoading && aiState.outputChars > 0 -> {
-                                        if (ar) "الموديل يكتب البيانات المستخرجة مباشرة الآن (${aiState.outputChars} حرف)... ⚡"
-                                        else "Model is streaming structured output directly (${aiState.outputChars} chars)... ⚡"
+                                        if (ar) "الموديل يكتب البيانات المستخرجة مباشرة الآن (${aiState.outputChars} حرف)..."
+                                        else "Model is streaming structured output directly (${aiState.outputChars} chars)..."
                                     }
                                     aiState.isLoading -> {
-                                        if (ar) "في انتظار أول استجابة من السيرفر... (لو تأخر أو عليه ضغط سيتم التحويل التلقائي للبديل)"
-                                        else "Waiting for first token from server... (will auto-failover if overloaded)"
+                                        if (ar) "في انتظار أول استجابة من السيرفر... (سيُفتح اتصال جديد تلقائياً أو يتحول للبديل لو تأخر)"
+                                        else "Waiting for first token from server... (auto-recovers socket or fails over if stalled)"
                                     }
                                     else -> {
                                         if (ar) "هذا الموديل أخرج النتيجة مباشرة بدون نص تفكير إضافي — الخطوات موضحة بالأعلى."
@@ -635,10 +693,10 @@ fun ModelThinkingExpandableCard(
 
 /**
  * Actionable error banner with:
- * - Clear user-friendly Arabic/English summary
+ * - Clear plain-language Arabic/English summary (HIG Writing rule)
  * - Expandable raw technical diagnostic log (HTTP codes, exact server error, tried models — ZERO API keys!)
  * - 1-tap Copy Error button so the doctor can send exact diagnostics immediately
- * - 1-tap "Try Next Provider" or "Add Free Groq Key" shortcuts
+ * - 1-tap "Retry", "Retry Fast (LOW)", "Try Next Provider", and "Add Free Backup" actions (>=44dp touch targets)
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -648,6 +706,7 @@ fun AiActionableErrorCard(
     prefs: WardSessionPrefs,
     canRetry: Boolean,
     onRetryNextProvider: (AiProvider?) -> Unit,
+    onRetryLowDepth: (() -> Unit)? = null,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -657,6 +716,10 @@ fun AiActionableErrorCard(
     var copiedFeedback by remember(errorText) { mutableStateOf(false) }
     val otherProviders = prefs.configuredProviderSlots().filter { it.provider != prefs.effectiveActiveProvider }
     val rawDetail = technicalErrorLog?.takeIf { it.isNotBlank() } ?: errorText
+    val showLowDepthRetry = canRetry &&
+        onRetryLowDepth != null &&
+        prefs.effectiveActiveProvider == AiProvider.GEMINI &&
+        prefs.aiThinkingDepth != com.andalushospital.warddoctor.ai.AiThinkingDepth.LOW
 
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
@@ -681,11 +744,11 @@ fun AiActionableErrorCard(
             // Expandable raw technical error box so the doctor ALWAYS knows exact HTTP/API error & can share it!
             Surface(
                 onClick = { showRawError = !showRawError },
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -693,9 +756,9 @@ fun AiActionableErrorCard(
                     ) {
                         Text(
                             if (showRawError) {
-                                if (ar) "إخفاء تفاصيل الخطأ التقنية ▴" else "Hide Technical Error Details ▴"
+                                if (ar) "إخفاء التفاصيل التقنية" else "Hide Technical Details"
                             } else {
-                                if (ar) "عرض تفاصيل الخطأ التقنية (للإرسال) ▾" else "Show Technical Error Details ▾"
+                                if (ar) "عرض التفاصيل التقنية (للإرسال)" else "Show Technical Details"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
@@ -709,18 +772,24 @@ fun AiActionableErrorCard(
                             },
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.heightIn(min = 36.dp)
                         ) {
-                            Text(
-                                text = if (copiedFeedback) {
-                                    if (ar) "تم النسخ ✓" else "Copied ✓"
-                                } else {
-                                    if (ar) "📋 نسخ الخطأ" else "📋 Copy Error"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                            ) {
+                                Text(
+                                    text = if (copiedFeedback) {
+                                        if (ar) "تم النسخ ✓" else "Copied ✓"
+                                    } else {
+                                        if (ar) "نسخ الخطأ" else "Copy Error"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                     AnimatedVisibility(visible = showRawError) {
@@ -747,7 +816,7 @@ fun AiActionableErrorCard(
 
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 if (canRetry && otherProviders.isNotEmpty()) {
@@ -756,14 +825,15 @@ fun AiActionableErrorCard(
                         onClick = { onRetryNextProvider(nextProv) },
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.heightIn(min = 44.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Text(
                                 if (ar) "جرّب ${nextProv.shortName} الآن" else "Try ${nextProv.shortName} Now",
                                 style = MaterialTheme.typography.labelMedium,
@@ -776,16 +846,40 @@ fun AiActionableErrorCard(
                         onClick = { onRetryNextProvider(null) },
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.heightIn(min = 44.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Text(
                                 if (ar) "إعادة المحاولة" else "Retry",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                if (showLowDepthRetry) {
+                    Surface(
+                        onClick = { onRetryLowDepth?.invoke() },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.heightIn(min = 44.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(
+                                if (ar) "إعادة بعمق سريع (LOW)" else "Retry Fast (LOW)",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -797,16 +891,17 @@ fun AiActionableErrorCard(
                     onClick = onOpenSettings,
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.primary
+                    contentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.heightIn(min = 44.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
                         Text(
-                            if (ar) "إضافة بديل مجاني (Groq)" else "Add Free Backup (Groq)",
+                            if (ar) "مفتاح احتياطي / بديل مجاني" else "Backup Key / Free Provider",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold
                         )

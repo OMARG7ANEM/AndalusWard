@@ -749,12 +749,12 @@ private fun CompactRoomRow(
                 )
             }
             Spacer(Modifier.width(6.dp))
-            IconButton(onClick = onReportDoctor, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onReportDoctor, modifier = Modifier.size(44.dp)) {
                 Icon(
                     Icons.Rounded.Phone,
                     contentDescription = "Report",
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }
@@ -884,7 +884,7 @@ private fun PaperCaseCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
@@ -902,10 +902,11 @@ private fun PaperCaseCard(
                         onClick = onReportDoctor,
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.heightIn(min = 36.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.Send, null, modifier = Modifier.size(14.dp))
@@ -919,13 +920,13 @@ private fun PaperCaseCard(
                     }
                     IconButton(
                         onClick = onCallDoctor,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Icon(
                             Icons.Rounded.Phone,
                             contentDescription = "Call",
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }

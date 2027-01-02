@@ -23,40 +23,44 @@ enum class AiThinkingDepth(
     val hintEn: String,
     val gemini25Budget: Int,
     val readTimeoutSec: Long,
-    val callTimeoutSec: Long
+    val callTimeoutSec: Long,
+    val ttftWatchdogSec: Long
 ) {
     LOW(
         id = "low",
         apiLevel = "LOW",
-        labelAr = "سريع ⚡",
-        labelEn = "Fast ⚡",
-        hintAr = "LOW — أسرع استجابة (3–8 ث) للورق الواضح والروشتات البسيطة",
-        hintEn = "LOW — Fastest (3–8s) for clear printed forms & quick notes",
+        labelAr = "سريع",
+        labelEn = "Fast",
+        hintAr = "سريع (LOW) — استجابة أسرع (5–12 ث) بدقة صور متوسطة للورق الواضح وأقل استهلاك للباقة",
+        hintEn = "LOW — Fastest (5–12s) with medium vision tokens for clear forms",
         gemini25Budget = 1024,
-        readTimeoutSec = 40L,
-        callTimeoutSec = 95L
+        readTimeoutSec = 55L,
+        callTimeoutSec = 135L,
+        ttftWatchdogSec = 22L
     ),
     MEDIUM(
         id = "medium",
         apiLevel = "MEDIUM",
-        labelAr = "متوازن ★",
-        labelEn = "Balanced ★",
-        hintAr = "MEDIUM (الموصى به لـ Helium و Hydrogen) — دقة عالية للخط اليدوي بدون تعليق",
-        hintEn = "MEDIUM (Recommended for Helium & Hydrogen) — crisp OCR without stalls",
+        labelAr = "متوازن",
+        labelEn = "Balanced",
+        hintAr = "متوازن (MEDIUM) — الموصى به لـ Helium و Hydrogen لقراءة خط اليد العربي بدقة عالية",
+        hintEn = "MEDIUM (Recommended for Helium & Hydrogen) — crisp Arabic OCR",
         gemini25Budget = 2048,
-        readTimeoutSec = 60L,
-        callTimeoutSec = 135L
+        readTimeoutSec = 75L,
+        callTimeoutSec = 185L,
+        ttftWatchdogSec = 26L
     ),
     HIGH(
         id = "high",
         apiLevel = "HIGH",
-        labelAr = "عميق 🧠",
-        labelEn = "Deep 🧠",
-        hintAr = "HIGH — أقصى تفكير عميق للخط الصعب جداً (يستغرق 25–75 ث)",
-        hintEn = "HIGH — Maximum reasoning for messy handwriting (takes 25–75s)",
+        labelAr = "عميق",
+        labelEn = "Deep",
+        hintAr = "عميق (HIGH) — أقصى عمق تفكير للخط الصعب جداً (يستغرق 30–90 ث)",
+        hintEn = "HIGH — Maximum reasoning for messy handwriting (takes 30–90s)",
         gemini25Budget = 4096,
-        readTimeoutSec = 100L,
-        callTimeoutSec = 210L
+        readTimeoutSec = 110L,
+        callTimeoutSec = 250L,
+        ttftWatchdogSec = 36L
     );
 
     companion object {
@@ -404,21 +408,25 @@ object HospitalPaperSkillPrompts {
 
     private fun buildPaperScanSkillBlock(paperSkill: HospitalPaperSkill): String {
         val skillSection = if (paperSkill == HospitalPaperSkill.AUTO_DETECT) {
-            val allSkills = HospitalPaperSkill.entries
-                .filter { it != HospitalPaperSkill.AUTO_DETECT }
-                .joinToString("\n\n") { it.detailedBlueprint }
             """
-                TASK: Examine the attached Egyptian hospital paper photo (may be rotated/sideways, stamped, or shadowed — read every orientation carefully).
-                STEP 1 — IDENTIFY THE EXACT AL-ANDALUS FORM TYPE from the 10 Hospital Paper Skills below and state the detected form name on the first line of `transcriptOrOcrSummary`.
-                STEP 2 — APPLY THAT FORM'S EXACT EXTRACTION RULES & ROLE TRAPS STRICTLY:
-
-                $allSkills
+                TASK: Read the attached Al-Andalus Hospital paper photo (may be rotated/sideways/stamped).
+                STEP 1: Identify the exact form from the 10 Al-Andalus Skills below and write its name on line 1 of `transcriptOrOcrSummary`.
+                STEP 2: Apply its exact layout & Consultant-vs-Resident trap rules strictly:
+                1. **PERSONAL WARD DOCTOR SHEET (ورقة الدور الشخصية)**: Ink-divided room boxes — STRICT BOX ISOLATION (1 box = 1 `roomUpdates` entry; never bleed across ink lines). Circled room (`1009`,`501`), circled dept (`باطنة`/`جراحة`/`عمليات`), Line 1 Arabic name, Line 2 `أ.د/...` (`attendingDoctor`), `☐`→`tasks`, `★`→alerts/vitals, `مركبة:`→`ivAccess`/`foleyCatheter`/`linesDrainsNote`, circled `NPO`→`isNpo:true`. Ignore crossed-out ink. TRAP: Consult doctors in bullets (`دكتور الألم`/`العلاج الطبيعي`) go ONLY in `orders(CONSULT)`/`tasks`, NEVER overwrite `attendingDoctor`!
+                2. **DOCTORS SBAR HANDOVER SHEET (تسليم وتسلم الأطباء)**: Landscape, header `اسم المريض`, `رقم الملف الطبي` (`mrn`), `القسم المعالج` + handwritten `أ.د/...` (`attendingDoctor`), circled age/room, margin tags (`NPO`,`U.C`,`Ryle`,`Colostomy`,`S.D`,`ND`). Rows: `I`→`diagnosis`; `S`→`events`; `B` (`M:`/`S:`)→`comorbidities`/`pastMedicalHistory`/`pastSurgicalHistory`; `A`→`examNote`; `R` (`م.ع`/`ع.م`)→`orders` & `tasks`. TRAP: Bottom `1 - Name Physician`/`2 - Name Physician` (`الطبيب المُسلِّم`/`المُستلِم`) are shift ward doctors — NEVER put in `attendingDoctor`!
+                3. **DOCTOR'S ORDER SHEET (تعليمات الطبيب)**: 3 cols R→L: `التاريخ` | `تعليمات الطبيب` (`medications`; `مرة واحدة`/STAT→`ONCE_SHEET`, else `DRUG_SHEET`; Arabic dosing `٢ بخة صباحاً ومساءً`→BD, `كل ١٢ ساعة`→q12h, `×2`→BD) | `الفحوصات` (`orders`: `LAB`/`RADIOLOGY`/`CONSULT`). TRAP: Doctors inside `الفحوصات` (`عرض قلب د/...`,`سونار د/...`) go ONLY in `orders[].details`, NEVER overwrite `attendingDoctor`!
+                4. **ADMISSION SHEET (ورقة الدخول)**: English grid (`DATE`,`TIME`,`NAME OF PATIENT`,`AGE`,`SEX`,`MEDICAL RECORD NO.`,`CONSULTANT`=`attendingDoctor`,`RESIDENT ON ADM.`=`residentDoctor`,`VITAL SIGNS`), `CHIEF COMPLAINT/S`, `PRESENT HISTORY`, `Past History`, `PHYSICAL FINDINGS`, `MEDICATIONS: R/` (`BA:+ve/-ve`=Asthma, `DA:`=Allergy, `BL.T:`=Blood Transfusion), `DIAGNOSIS`, `INVEST. ORDERED`. Set `admissionSheetWritten:true`. TRAP: Bottom-right `SIGNATURE: د/...` is admitting resident (`residentDoctor`), NEVER `attendingDoctor`!
+                5. **MEDICAL ONCE / PRE-MED / PRN SHEET (علاج مرة واحدة / عند اللزوم)**: Top `الطبيب المعالج`=`attendingDoctor`, `حساسية الأدوية`=`allergies`. ALL rows MUST be `sheetType:"ONCE_SHEET"`. Extract `وقت الإعطاء`→`givenTime`. TRAP: `توقيع الطبيب`=`orderedBy` (resident), NEVER `attendingDoctor`; ignore pharmacist & nurse!
+                6. **RADIOLOGY ORDER FORM (طلب أشعة)**: Top-right `الطبيب المعالج`=`attendingDoctor`. Extract ALL ticked 5-col checklist items + bottom `Other:` (`Echo`,`X-Ray`,`CT`,`PAUS`) as `orders(RADIOLOGY)`. TRAP: Signature at bottom of `Other:` (`د/ النائب`) = `residentDoctor`/`orderedBy`, NEVER `attendingDoctor`!
+                7. **LAB REQUEST FORM (طلب تحاليل — LAB.REQVEST)**: Top-right `DR:`=`attendingDoctor`. Extract ticked codes (`CBC 338`,`LFT 448`,`KFT 595`,`PT/INR 473`,`Troponin I 335`,`ABG 303`,`CRP 488`,`D-Dimer 786`) + `OTHERS` as `orders(LAB)`. TRAP: `Dr. Sign`=`residentDoctor`/`orderedBy`, NEVER `attendingDoctor`!
+                8. **BLOOD TRANSFUSION REQUEST (طلب نقل دم)**: `Physician Surgeon`=`attendingDoctor`, units (`دم مكدس`=PRBCs, `بلازما`=FFP)→`orders(BLOOD)`, `Blood Group/Rh`, urgency (`Desperate`→`STAT`,`Urgent`→`URGENT`,`Non Urgent`/`Reserve`→`ROUTINE`). TRAP: Signature near `Cause For Transfusion` = resident, NEVER `attendingDoctor`!
+                9. **NARCOTIC / CONTROLLED DRUG TICKET (تذكرة مخدر)**: Red serial `No ...`, `اسم الطبيب المعالج`=`attendingDoctor`, exact spelled-out quantity (`نالوفين واحد فقط لا غير`→`Nalbuphine 1 ampoule`) → `ONCE_SHEET`, `indication:"Controlled / Narcotic Ticket"`.
+                10. **MEDICAL / DISCHARGE REPORT (تقرير طبي / خروج)**: `تشخيص الحالة النهائي`→`diagnosis` (+ surgery→`procedureName`), `الطبيب المعالج`=`attendingDoctor`; if `خروج تحسن بأمر الاستشاري` → `careStatus:"DISCHARGE_PLANNED"`, `dischargeSummaryReady:true`.
             """.trimIndent()
         } else {
             """
-                TASK: The doctor explicitly selected the active paper skill: **${paperSkill.labelEn} (${paperSkill.labelAr})**.
-                Photos may be rotated/sideways, stamped, or shadowed — read every orientation carefully.
-                State "${paperSkill.labelAr} (${paperSkill.labelEn})" on line 1 of `transcriptOrOcrSummary`, followed by a complete line-by-line transcription, and apply EVERY rule and visual trap below:
+                TASK: Active Paper Skill explicitly selected: **${paperSkill.labelEn} (${paperSkill.labelAr})**.
+                Photos may be rotated/sideways/stamped — read carefully. State "${paperSkill.labelAr} (${paperSkill.labelEn})" on line 1 of `transcriptOrOcrSummary` and apply EVERY rule & trap below:
 
                 ${paperSkill.detailedBlueprint}
             """.trimIndent()
@@ -427,9 +435,7 @@ object HospitalPaperSkillPrompts {
         return """
             $skillSection
 
-            EGYPTIAN HOSPITAL SHORTHAND & COMMON DRUGS LEXICON:
-            - Shorthand: `م.ع` = مطلوب عمل (required order/task), `ع.م` = عمل (perform order), `أ.د/` = Prof/Consultant, `د/ النائب` = Resident, `PAUS` = Pelvi-Abdominal US, `U.C` = Urinary/Foley catheter, `Ryle` = NG tube, `BA` = Bronchial Asthma, `DA` = Drug Allergy, `BL.T` = Blood Transfusion, `C/O`, `O/E`, `GCS`, `DCL`, `NPO`, `UOP`, `PRBCs`, `FFP`, `DJ stent`, `S.D` / `ND` = Surgical/Nasogastric Drain.
-            - Common ward drugs (English / Arabic): Perfalgan (برفالجان), Controloc (كونترولوك), Clexane (كليكسان), Lasix (لازيكس), Unasyn (يوناسين), Ketolac (كيتولاك), Zofran (زوفران), Epifenac (إبيفيناك), Augmentin, Ceftriaxone, Cefotaxime (سيفوتاكس), Farcolin, Atrovent, Pulmicort/Pilocort, Breztri, Telfast, Solu-Medrol, Dexamethasone, Actrapid, Lantus, Plavix, Meropenem, Nalbuphine (نالوفين), Colchicine (كولشيسين), Erastapex.
+            EGYPTIAN SHORTHAND & DRUGS: `م.ع`=مطلوب عمل, `ع.م`=عمل, `أ.د/`=Consultant, `د/ النائب`=Resident, `PAUS`=Pelvi-Abdominal US, `U.C`=Foley, `Ryle`=NG tube, `BA`=Asthma, `DA`=Allergy, `BL.T`=Blood Transfusion, `S.D`/`ND`=Drain. Drugs: Perfalgan (برفالجان), Controloc (كونترولوك), Clexane (كليكسان), Lasix (لازيكس), Unasyn, Ketolac, Zofran, Epifenac (إبيفيناك), Ceftriaxone, Cefotaxime (سيفوتاكس), Farcolin, Atrovent, Pulmicort, Breztri, Solu-Medrol, Actrapid, Lantus, Plavix, Meropenem, Nalbuphine (نالوفين), Colchicine (كولشيسين).
         """.trimIndent()
     }
 
@@ -529,183 +535,45 @@ object HospitalPaperSkillPrompts {
                 appendLine(rawText)
             }
             appendLine()
-            append("Extract every visible/spoken clinical detail strictly following the system skills and return valid JSON only.")
+            append("Extract every visible/spoken clinical detail strictly following the system skills. Return compact valid JSON ONLY (OMIT null or empty keys so generation finishes fast).")
         }
     }
 
     private const val CLINICAL_EXTRACTION_JSON_SCHEMA = """
+IMPORTANT FOR SPEED & RELIABILITY: OMIT any field that is null, empty string, or empty array (emit ONLY keys actually present in the input)! Keep `transcriptOrOcrSummary` concise (max 4–6 lines).
 {
-  "sourceMode": "PAPER_SCAN | VOICE_DICTATION | TEXT_NOTE",
-  "transcriptOrOcrSummary": "string",
+  "sourceMode": "PAPER_SCAN|VOICE_DICTATION|TEXT_NOTE",
+  "transcriptOrOcrSummary": "Detected form + brief transcription",
   "globalWarnings": ["string"],
-  "roomUpdates": [
-    {
-      "roomNumber": 501,
-      "roomNumberRaw": "501",
-      "overwriteExistingFields": false,
-      "patientName": "string or null",
-      "age": 60,
-      "gender": "MALE | FEMALE | null",
-      "mrn": "string or null",
-      "specialty": "INTERNAL_MEDICINE | GENERAL_SURGERY | POST_ICU | UROLOGY | OB_GYN | ORTHOPEDICS | CARDIOLOGY | NEUROLOGY | PULMONOLOGY | NEPHROLOGY | ENT | VASCULAR | ONCOLOGY | PEDIATRICS | custom label | null",
-      "isPostIcu": true,
-      "attendingDoctor": "string or null (Consultant / Attending Physician name ONLY)",
-      "attendingDoctorPhone": "string or null",
-      "residentDoctor": "string or null (Resident / Sign-Under Doctor name ONLY)",
-      "residentPhone": "string or null",
-      "diagnosis": "string or null",
-      "careStatus": "ADMITTED | PRE_OP | IN_OR | POST_OP | DISCHARGE_PLANNED | null",
-      "acuity": "STABLE | WATCH | CRITICAL | null",
-      "allergies": "string or null",
-      "comorbidities": "string or null",
-      "customTags": "string or null",
-      "isNpo": false,
-      "isIsolation": false,
-      "isFallRisk": false,
-      "isOnAnticoagulant": false,
-      "bloodGroupRh": "O+ | O- | A+ | A- | B+ | B- | AB+ | AB- | null",
-      "lmpDateIso": "YYYY-MM-DD or DD/MM/YYYY or null",
-      "obstetricSummary": "e.g. G3 P2+0 (2 C/S) or null",
-      "obGravida": null,
-      "obNvdCount": null,
-      "obCsCount": null,
-      "obAbortionCount": null,
-      "obLiquorLeak": null,
-      "obVaginalBleeding": null,
-      "obAbdominalPain": null,
-      "obFetalMovement": "Good | Reduced | Absent | null",
-      "obNotes": "string or null",
-      "chiefComplaint": "string or null",
-      "historyNote": "string or null (HPI)",
-      "pastMedicalHistory": "string or null",
-      "pastSurgicalHistory": "string or null",
-      "homeMedications": "string or null",
-      "examNote": "string or null (Physical Exam)",
-      "initialPlan": "string or null",
-      "ivAccess": "string or null (e.g. 18G R forearm / CVP / Jugular)",
-      "foleyCatheter": "string or null (e.g. Foley 16Fr clear urine)",
-      "linesDrainsNote": "string or null (Ryle, drains, colostomy, chest tube)",
-      "fluidBalanceNotes": "string or null",
-      "isSurgicalCase": null,
-      "procedureName": "string or null",
-      "surgeonName": "string or null",
-      "scheduledOrTime": "HH:mm or null",
-      "anesthesiaType": "General | Spinal | Epidural | Regional | Local | null",
-      "postOpSummary": "string or null",
-      "admittedTime": "HH:mm or null",
-      "sentToOrTime": "HH:mm or null",
-      "returnedFromOrTime": "HH:mm or null",
-      "admissionSheetWritten": null,
-      "consentSigned": null,
-      "initialDrugSheetWritten": null,
-      "vitalsChartUpdated": null,
-      "postOpDrugSheetDone": null,
-      "dischargeSummaryReady": null,
-      "vitals": {
-        "bpSystolic": 140,
-        "bpDiastolic": 90,
-        "heartRate": 96,
-        "spo2": 95,
-        "oxygenSupport": "ROOM_AIR | NASAL_CANNULA | FACE_MASK | NON_REBREATHER | HIGH_FLOW",
-        "oxygenLiters": 2.0,
-        "temperature": 37.5,
-        "respiratoryRate": 20,
-        "rbs": 180,
-        "gcs": 15,
-        "avpu": "ALERT | CONFUSION | VOICE | PAIN | UNRESPONSIVE",
-        "painScore": 3,
-        "urineOutputNote": "string or null",
-        "recordedTime": "HH:mm or null",
-        "notes": "string or null",
-        "confidence": "HIGH | MEDIUM | LOW_VERIFY",
-        "warningNote": "string or null"
-      },
-      "vitalsList": [],
-      "medications": [
-        {
-          "sheetType": "DRUG_SHEET | ONCE_SHEET",
-          "drugName": "string",
-          "dose": "string",
-          "route": "IV | IM | SC | PO | Neb | Infusion | Topical",
-          "frequency": "OD | BD | TDS | QID | q6h | q8h | q12h | ONCE | PRN",
-          "indication": "string",
-          "orderedBy": "string",
-          "givenTime": "HH:mm or null",
-          "verbatimText": "string",
-          "confidence": "HIGH | MEDIUM | LOW_VERIFY",
-          "warningNote": "string or null"
-        }
-      ],
-      "medicationsToStop": ["string"],
-      "medicationEdits": [
-        {
-          "drugNameMatch": "string",
-          "newDose": "string or null",
-          "newRoute": "string or null",
-          "newFrequency": "string or null",
-          "note": "string or null"
-        }
-      ],
-      "orders": [
-        {
-          "category": "LAB | RADIOLOGY | BLOOD | CONSULT",
-          "title": "string",
-          "details": "string",
-          "urgency": "ROUTINE | URGENT | STAT",
-          "resultSummary": "string",
-          "orderedBy": "string",
-          "orderedTime": "HH:mm or null",
-          "startedTime": "HH:mm or null",
-          "endedTime": "HH:mm or null",
-          "verbatimText": "string",
-          "confidence": "HIGH | MEDIUM | LOW_VERIFY",
-          "warningNote": "string or null"
-        }
-      ],
-      "orderUpdates": [
-        {
-          "orderTitleMatch": "string",
-          "newStatus": "IN_PROGRESS | RESULT_READY | COMPLETED | null",
-          "resultSummary": "string or null",
-          "isCritical": false,
-          "endedTime": "HH:mm or null",
-          "consultDoctorName": "string or null",
-          "consultCallOutcome": "No Answer | Answered — Will Visit | Seen | null",
-          "consultExpectedVisit": "string or null"
-        }
-      ],
-      "events": [
-        {
-          "eventType": "COMPLAINT | COMPLICATION | DOCTOR_CALL | DOCTOR_VISIT | NURSING_ALERT | POST_OP_RETURN | HANDOVER_NOTE | PROCEDURE",
-          "severity": "INFO | WARNING | CRITICAL",
-          "title": "string",
-          "details": "string",
-          "contactedPerson": "string",
-          "contactMode": "Phone Call | WhatsApp | In-Person Round | Emergency Bedside | empty",
-          "doctorResponse": "string",
-          "eventTime": "HH:mm or null",
-          "endTime": "HH:mm or null",
-          "confidence": "HIGH | MEDIUM | LOW_VERIFY",
-          "warningNote": "string or null"
-        }
-      ],
-      "tasks": [
-        {
-          "title": "string",
-          "details": "string",
-          "category": "VITALS_FOLLOWUP | POST_OP_CHECK | LAB_FOLLOWUP | RAD_FOLLOWUP | BLOOD_FOLLOWUP | PAPERWORK | DOCTOR_CALLBACK | GENERAL",
-          "dueInMinutes": 60,
-          "isUrgent": false,
-          "confidence": "HIGH | MEDIUM | LOW_VERIFY",
-          "warningNote": "string or null"
-        }
-      ],
-      "completeTasksMatching": ["string"],
-      "confidence": "HIGH | MEDIUM | LOW_VERIFY",
-      "warningNote": "string or null"
-    }
-  ]
+  "roomUpdates": [{
+    "roomNumber": 501, "roomNumberRaw": "501", "overwriteExistingFields": false,
+    "patientName": "Arabic verbatim", "age": 60, "gender": "MALE|FEMALE", "mrn": "string",
+    "specialty": "INTERNAL_MEDICINE|GENERAL_SURGERY|POST_ICU|UROLOGY|OB_GYN|ORTHOPEDICS|CARDIOLOGY|NEUROLOGY|PULMONOLOGY|NEPHROLOGY|ENT|VASCULAR|ONCOLOGY|PEDIATRICS|custom",
+    "isPostIcu": true, "attendingDoctor": "Consultant ONLY", "attendingDoctorPhone": "string",
+    "residentDoctor": "Resident ONLY", "residentPhone": "string",
+    "diagnosis": "string", "careStatus": "ADMITTED|PRE_OP|IN_OR|POST_OP|DISCHARGE_PLANNED", "acuity": "STABLE|WATCH|CRITICAL",
+    "allergies": "string", "comorbidities": "string", "customTags": "string",
+    "isNpo": false, "isIsolation": false, "isFallRisk": false, "isOnAnticoagulant": false,
+    "bloodGroupRh": "O+|O-|A+|A-|B+|B-|AB+|AB-", "lmpDateIso": "YYYY-MM-DD", "obstetricSummary": "string",
+    "obGravida": 0, "obNvdCount": 0, "obCsCount": 0, "obAbortionCount": 0,
+    "obLiquorLeak": false, "obVaginalBleeding": false, "obAbdominalPain": false, "obFetalMovement": "Good|Reduced|Absent", "obNotes": "string",
+    "chiefComplaint": "string", "historyNote": "HPI", "pastMedicalHistory": "string", "pastSurgicalHistory": "string", "homeMedications": "string",
+    "examNote": "string", "initialPlan": "string", "ivAccess": "string", "foleyCatheter": "string", "linesDrainsNote": "string", "fluidBalanceNotes": "string",
+    "isSurgicalCase": false, "procedureName": "string", "surgeonName": "string", "scheduledOrTime": "HH:mm", "anesthesiaType": "General|Spinal|Epidural|Regional|Local",
+    "postOpSummary": "string", "admittedTime": "HH:mm", "sentToOrTime": "HH:mm", "returnedFromOrTime": "HH:mm",
+    "admissionSheetWritten": false, "consentSigned": false, "initialDrugSheetWritten": false, "vitalsChartUpdated": false, "postOpDrugSheetDone": false, "dischargeSummaryReady": false,
+    "vitals": {"bpSystolic":140,"bpDiastolic":90,"heartRate":96,"spo2":95,"oxygenSupport":"ROOM_AIR|NASAL_CANNULA|FACE_MASK|NON_REBREATHER|HIGH_FLOW","oxygenLiters":2.0,"temperature":37.5,"respiratoryRate":20,"rbs":180,"gcs":15,"avpu":"ALERT|CONFUSION|VOICE|PAIN|UNRESPONSIVE","painScore":3,"urineOutputNote":"string","recordedTime":"HH:mm","notes":"string","confidence":"HIGH|MEDIUM|LOW_VERIFY","warningNote":"string"},
+    "vitalsList": [],
+    "medications": [{"sheetType":"DRUG_SHEET|ONCE_SHEET","drugName":"string","dose":"string","route":"IV|IM|SC|PO|Neb|Infusion|Topical","frequency":"OD|BD|TDS|QID|q6h|q8h|q12h|ONCE|PRN","indication":"string","orderedBy":"string","givenTime":"HH:mm","verbatimText":"string","confidence":"HIGH|MEDIUM|LOW_VERIFY","warningNote":"string"}],
+    "medicationsToStop": ["string"],
+    "medicationEdits": [{"drugNameMatch":"string","newDose":"string","newRoute":"string","newFrequency":"string","note":"string"}],
+    "orders": [{"category":"LAB|RADIOLOGY|BLOOD|CONSULT","title":"string","details":"string","urgency":"ROUTINE|URGENT|STAT","resultSummary":"string","orderedBy":"string","orderedTime":"HH:mm","startedTime":"HH:mm","endedTime":"HH:mm","verbatimText":"string","confidence":"HIGH|MEDIUM|LOW_VERIFY","warningNote":"string"}],
+    "orderUpdates": [{"orderTitleMatch":"string","newStatus":"IN_PROGRESS|RESULT_READY|COMPLETED","resultSummary":"string","isCritical":false,"endedTime":"HH:mm","consultDoctorName":"string","consultCallOutcome":"No Answer|Answered — Will Visit|Seen","consultExpectedVisit":"string"}],
+    "events": [{"eventType":"COMPLAINT|COMPLICATION|DOCTOR_CALL|DOCTOR_VISIT|NURSING_ALERT|POST_OP_RETURN|HANDOVER_NOTE|PROCEDURE","severity":"INFO|WARNING|CRITICAL","title":"string","details":"string","contactedPerson":"string","contactMode":"Phone Call|WhatsApp|In-Person Round|Emergency Bedside","doctorResponse":"string","eventTime":"HH:mm","endTime":"HH:mm","confidence":"HIGH|MEDIUM|LOW_VERIFY","warningNote":"string"}],
+    "tasks": [{"title":"string","details":"string","category":"VITALS_FOLLOWUP|POST_OP_CHECK|LAB_FOLLOWUP|RAD_FOLLOWUP|BLOOD_FOLLOWUP|PAPERWORK|DOCTOR_CALLBACK|GENERAL","dueInMinutes":60,"isUrgent":false,"confidence":"HIGH|MEDIUM|LOW_VERIFY","warningNote":"string"}],
+    "completeTasksMatching": ["string"],
+    "confidence": "HIGH|MEDIUM|LOW_VERIFY", "warningNote": "string"
+  }]
 }
-Omit null vitals objects when no vitals are mentioned for a room. Include every extracted room in `roomUpdates`.
 """
 }

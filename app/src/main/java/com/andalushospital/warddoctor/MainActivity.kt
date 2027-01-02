@@ -253,7 +253,15 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
                         onOpenPatient = { id -> navController.navigate(Routes.patient(id)) },
                         onOpenAiHub = { rm -> navController.navigate(Routes.ai(rm)) },
                         onOpenSettings = { navController.navigate(Routes.SETTINGS) },
-                        onOpenResidentsSheet = { showOnCallTeamSheet = true }
+                        onOpenResidentsSheet = { showOnCallTeamSheet = true },
+                        onBackToSheet = {
+                            if (!navController.popBackStack(Routes.SHEET, inclusive = false)) {
+                                navController.navigate(Routes.SHEET) {
+                                    popUpTo(navController.graph.findStartDestination().id) { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                            }
+                        }
                     )
                 }
 
@@ -270,7 +278,15 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
                     TasksAndRadarScreen(
                         viewModel = viewModel,
                         onOpenPatient = { id -> navController.navigate(Routes.patient(id)) },
-                        onOpenResidentsSheet = { showOnCallTeamSheet = true }
+                        onOpenResidentsSheet = { showOnCallTeamSheet = true },
+                        onBackToSheet = {
+                            if (!navController.popBackStack(Routes.SHEET, inclusive = false)) {
+                                navController.navigate(Routes.SHEET) {
+                                    popUpTo(navController.graph.findStartDestination().id) { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                            }
+                        }
                     )
                 }
 

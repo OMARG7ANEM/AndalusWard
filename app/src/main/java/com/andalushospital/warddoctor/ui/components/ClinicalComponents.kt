@@ -232,7 +232,7 @@ fun ExpressiveTonalIconButton(
         shape = if (circular) CircleShape else RoundedCornerShape(14.dp),
         color = containerColor,
         contentColor = contentColor,
-        modifier = modifier.size(42.dp)
+        modifier = modifier.size(44.dp)
     ) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
             if (badgeCount > 0) {

@@ -1014,8 +1014,8 @@ private fun TimelineAndEventsTab(
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
                             )
-                            IconButton(onClick = { onDeleteEvent(ev) }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(16.dp))
+                            IconButton(onClick = { onDeleteEvent(ev) }, modifier = Modifier.size(44.dp)) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp))
                             }
                         }
                         Text(ev.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -1093,8 +1093,8 @@ private fun VitalsTab(
                             )
                             News2Badge(v.news2Score, v.gcs)
                         }
-                        IconButton(onClick = { onDelete(v) }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(16.dp))
+                        IconButton(onClick = { onDelete(v) }, modifier = Modifier.size(44.dp)) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp))
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1193,8 +1193,8 @@ private fun MedicationSheetsTab(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        IconButton(onClick = { onDelete(med) }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(17.dp))
+                        IconButton(onClick = { onDelete(med) }, modifier = Modifier.size(44.dp)) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp))
                         }
                     }
 
@@ -1337,8 +1337,8 @@ private fun OrdersAndConsultsTab(
                                 if (ord.status.isPending) ClinicalPalette.watchFg else ClinicalPalette.stableFg
                             )
                         }
-                        IconButton(onClick = { onDeleteOrder(ord) }, modifier = Modifier.size(24.dp)) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(16.dp))
+                        IconButton(onClick = { onDeleteOrder(ord) }, modifier = Modifier.size(44.dp)) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp))
                         }
                     }
 
