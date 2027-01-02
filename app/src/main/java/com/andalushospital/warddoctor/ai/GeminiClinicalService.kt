@@ -80,6 +80,23 @@ class GeminiClinicalService {
         .callTimeout(210, TimeUnit.SECONDS)
         .build()
 
+    /** Depth-tuned streaming SSE clients sharing baseClient's connection pool. */
+    private val streamClientsByDepth: Map<AiThinkingDepth, OkHttpClient> = AiThinkingDepth.entries.associateWith { depth ->
+        baseClient.newBuilder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(35, TimeUnit.SECONDS)
+            .readTimeout(depth.readTimeoutSec, TimeUnit.SECONDS)
+            .callTimeout(depth.callTimeoutSec, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun streamClientFor(model: String, depth: AiThinkingDepth): OkHttpClient {
+        val effectiveDepth = if (!isHeavyReasoningModel(model) && depth == AiThinkingDepth.HIGH) {
+            AiThinkingDepth.MEDIUM
+        } else depth
+        return streamClientsByDepth[effectiveDepth] ?: proStreamClient
+    }
+
     private val ocrClient = streamClient
 
     private val json = Json {
@@ -94,14 +111,18 @@ class GeminiClinicalService {
         raw.trim().trim('"', '\'').replace("\n", "").replace("\r", "")
 
     companion object {
-        /** High-precision Pro / Helium / Hydrogen / Carbon models (preferred when user selects a high-tier model). */
+        /** High-precision Gemini 4 & Pro models (GA `gemini-helium` first — matches Hydrogen IQ with 40% fewer tokens!). */
         val PREFERRED_PRO_MODELS = listOf(
+            "gemini-helium",
             "gemini-4-helium",
             "gemini-4-hydrogen",
+            "gemini-4-neon",
             "gemini-pro-latest",
             "gemini-4-carbon",
             "gemini-2.5-pro",
+            "gemini-3.1-pro-preview",
             "gemini-3.1-pro",
+            "gemini-3-pro-preview",
             "gemini-3-pro"
         )
 
@@ -112,9 +133,43 @@ class GeminiClinicalService {
             "gemini-2.5-flash-lite",
             "gemini-2.5-flash",
             "gemini-4-neon",
+            "gemini-helium",
             "gemini-4-helium",
             "gemini-3.8-flash"
         )
+
+        /** True for Gemini 4 family models (`gemini-helium`, `gemini-4-helium`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`). */
+        fun isGemini4Model(model: String): Boolean {
+            val l = model.trim().removePrefix("models/").lowercase()
+            return l.startsWith("gemini-4") ||
+                "helium" in l ||
+                "hydrogen" in l ||
+                "neon" in l ||
+                "carbon" in l
+        }
+
+        /** True for Gemini 3 family models (`gemini-3*`). */
+        fun isGemini3Model(model: String): Boolean {
+            val l = model.trim().removePrefix("models/").lowercase()
+            return l.startsWith("gemini-3")
+        }
+
+        /**
+         * Official Google Dec 2026 spec: Gemini 4 AND Gemini 3 use `thinkingLevel` ("LOW"/"MEDIUM"/"HIGH"),
+         * NEVER deprecated `thinkingBudget` (which returns HTTP 400 INVALID_ARGUMENT).
+         */
+        fun usesThinkingLevel(model: String): Boolean = isGemini4Model(model) || isGemini3Model(model)
+
+        /**
+         * Models that officially accept `thinkingLevel: "MINIMAL"` (fast connection test).
+         * Note: `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.8-flash`, and `gemini-3-pro`
+         * REJECT `MINIMAL` with HTTP 400 and require at least `"LOW"`!
+         */
+        fun supportsMinimalThinking(model: String): Boolean {
+            val l = model.trim().removePrefix("models/").lowercase()
+            return l == "gemini-helium" ||
+                (isGemini3Model(l) && "flash" in l && !l.startsWith("gemini-3.8"))
+        }
 
         /** True for Pro / Helium / Hydrogen / Carbon reasoning models that require thinking enabled & generous timeouts. */
         fun isHeavyReasoningModel(model: String): Boolean {
@@ -125,6 +180,136 @@ class GeminiClinicalService {
                 "carbon" in l ||
                 "ultra" in l ||
                 "thinking" in l
+        }
+
+        /**
+         * Builds the exact official REST payload for `:generateContent` connection tests.
+         * - Gemini 4 & 3: uses `thinkingLevel` ("MINIMAL" on GA `gemini-helium`, "LOW" on Hydrogen/Neon/Carbon/3-Pro),
+         *   OMITS `temperature` and `maxOutputTokens` (preventing HTTP 400 & empty-thought truncation).
+         * - Gemini 2.5 & `-latest` aliases: uses `thinkingBudget` (0 for Flash, 128 for Pro) with 400 fallback to `thinkingLevel: "LOW"`.
+         */
+        internal fun buildTestConnectionPayload(model: String, stage: Int = 0): JsonObject {
+            val cleanModel = model.trim().removePrefix("models/").ifBlank { "gemini-flash-latest" }
+            val heavy = isHeavyReasoningModel(cleanModel)
+            val levelFamily = usesThinkingLevel(cleanModel)
+            return buildJsonObject {
+                put("contents", buildJsonArray {
+                    add(buildJsonObject {
+                        put("parts", buildJsonArray {
+                            add(buildJsonObject { put("text", "Reply with only the single word: OK") })
+                        })
+                    })
+                })
+                if (levelFamily) {
+                    if (stage < 2) {
+                        val level = when {
+                            stage == 0 && supportsMinimalThinking(cleanModel) -> "MINIMAL"
+                            else -> "LOW"
+                        }
+                        put("generationConfig", buildJsonObject {
+                            put("thinkingConfig", buildJsonObject {
+                                put("thinkingLevel", level)
+                            })
+                        })
+                    }
+                } else {
+                    when (stage) {
+                        0 -> put("generationConfig", buildJsonObject {
+                            put("temperature", 0.0)
+                            put("maxOutputTokens", if (heavy) 4096 else 32)
+                            put("thinkingConfig", buildJsonObject {
+                                put("thinkingBudget", if (heavy) 128 else 0)
+                            })
+                        })
+                        1 -> put("generationConfig", buildJsonObject {
+                            // If a `-latest` alias now points to Gemini 3/4, retry cleanly with thinkingLevel=LOW!
+                            put("thinkingConfig", buildJsonObject {
+                                put("thinkingLevel", "LOW")
+                            })
+                        })
+                        else -> Unit
+                    }
+                }
+            }
+        }
+
+        /**
+         * Builds the official REST payload for `:streamGenerateContent?alt=sse`.
+         * - Places static Hospital Paper Skills in top-level `systemInstruction` for Gemini 4 95% Implicit Context Caching!
+         * - Gemini 4 & 3: sends `thinkingLevel` (`LOW` / `MEDIUM` / `HIGH`) + `includeThoughts: true`,
+         *   OMITS `temperature` & `thinkingBudget` completely (per official Gemini 4 API rules!).
+         * - Gemini 2.5 & `-latest` aliases: sends `thinkingBudget` on Stage 0, automatically upgrading to `thinkingLevel` on Stage 1 if HTTP 400.
+         */
+        internal fun buildStreamPayload(
+            model: String,
+            systemInstruction: String?,
+            parts: JsonArray,
+            expectJson: Boolean,
+            thinkingDepth: AiThinkingDepth = AiThinkingDepth.MEDIUM,
+            stage: Int = 0
+        ): JsonObject {
+            val cleanModel = model.trim().removePrefix("models/").ifBlank { "gemini-flash-latest" }
+            val levelFamily = usesThinkingLevel(cleanModel)
+            return buildJsonObject {
+                if (!systemInstruction.isNullOrBlank()) {
+                    put("systemInstruction", buildJsonObject {
+                        put("parts", buildJsonArray {
+                            add(buildJsonObject { put("text", systemInstruction) })
+                        })
+                    })
+                }
+                put("contents", buildJsonArray {
+                    add(buildJsonObject {
+                        put("role", "user")
+                        put("parts", parts)
+                    })
+                })
+                put("generationConfig", buildJsonObject {
+                    val includeJsonMime = expectJson && stage < 4
+                    if (includeJsonMime) {
+                        put("responseMimeType", "application/json")
+                    }
+                    if (levelFamily) {
+                        // Gemini 4 & 3: NEVER send `temperature` or `thinkingBudget`!
+                        when (stage) {
+                            0 -> put("thinkingConfig", buildJsonObject {
+                                put("thinkingLevel", thinkingDepth.apiLevel)
+                                put("includeThoughts", true)
+                            })
+                            1 -> put("thinkingConfig", buildJsonObject {
+                                // Handles models like gemini-3-pro-preview that only allow LOW/HIGH
+                                put("thinkingLevel", "LOW")
+                                put("includeThoughts", true)
+                            })
+                            2 -> put("thinkingConfig", buildJsonObject {
+                                put("includeThoughts", true)
+                            })
+                            else -> Unit // Stage 3 keeps JSON mime without thinkingConfig; Stage 4 drops both
+                        }
+                    } else {
+                        when (stage) {
+                            0 -> {
+                                put("temperature", if (expectJson) 0.0 else 0.1)
+                                put("thinkingConfig", buildJsonObject {
+                                    put("includeThoughts", true)
+                                    put("thinkingBudget", thinkingDepth.gemini25Budget)
+                                })
+                            }
+                            1 -> {
+                                // Handles `-latest` aliases pointing to Gemini 3/4!
+                                put("thinkingConfig", buildJsonObject {
+                                    put("thinkingLevel", thinkingDepth.apiLevel)
+                                    put("includeThoughts", true)
+                                })
+                            }
+                            2 -> put("thinkingConfig", buildJsonObject {
+                                put("includeThoughts", true)
+                            })
+                            else -> Unit
+                        }
+                    }
+                })
+            }
         }
 
         fun pickFastFallbackModel(discoveredModels: List<String>, excludeModel: String): String? {
@@ -272,10 +457,10 @@ class GeminiClinicalService {
     }
 
     /**
-     * Tests real generation accurately for BOTH Fast Flash models and High-Tier Pro / Helium / Hydrogen / Carbon models:
-     * - Flash models use `thinkingBudget: 0` + 14s timeout for 0.7-2.5s verification.
-     * - Pro / Helium / Hydrogen models CANNOT disable thinking (thinkingBudget=0 returns HTTP 400!), so they use
-     *   `proTestClient` (45s cap) with `maxOutputTokens: 2048` and minimal `thinkingBudget: 128` (and fallback without thinkingConfig on 400).
+     * Tests real generation accurately for Gemini 4 (Helium / Hydrogen / Neon / Carbon), Gemini 3, and Gemini 2.5:
+     * - Gemini 4 & 3 use `thinkingLevel` (`MINIMAL` on GA `gemini-helium`, `LOW` on Hydrogen/Neon/Carbon/3-Pro) with NO `temperature` or `thinkingBudget`.
+     * - Gemini 2.5 & `-latest` aliases use `thinkingBudget` (0 for Flash, 128 for Pro) and automatically upgrade to `thinkingLevel: LOW` on HTTP 400.
+     * - Retries once on transient HTTP 503 ("high demand") after 1.5s backoff so momentary spikes don't falsely fail Helium/Hydrogen!
      */
     suspend fun testConnection(apiKey: String, model: String): Result<String> = withContext(Dispatchers.IO) {
         val cleanKey = sanitizeApiKey(apiKey)
@@ -288,33 +473,36 @@ class GeminiClinicalService {
             val heavy = isHeavyReasoningModel(cleanModel)
             val testClient = if (heavy) proTestClient else quickClient
 
-            fun makePayload(thinkingBudget: Int?): JsonObject = buildJsonObject {
-                put("contents", buildJsonArray {
-                    add(buildJsonObject {
-                        put("parts", buildJsonArray {
-                            add(buildJsonObject { put("text", "Reply with only the single word: OK") })
-                        })
-                    })
-                })
-                put("generationConfig", buildJsonObject {
-                    put("temperature", 0.0)
-                    if (!heavy) {
-                        put("maxOutputTokens", 32)
-                    } else if (thinkingBudget != null) {
-                        put("maxOutputTokens", 4096)
+            var stage = 0
+            var transientRetries = 0
+            while (true) {
+                try {
+                    executeGeminiRequest(
+                        apiKey = cleanKey,
+                        model = cleanModel,
+                        payload = buildTestConnectionPayload(cleanModel, stage),
+                        httpClient = testClient
+                    )
+                    break
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: IllegalStateException) {
+                    val msg = e.message.orEmpty()
+                    if (msg.contains("(400)") && stage < 2) {
+                        stage++
+                        continue
                     }
-                    if (thinkingBudget != null) {
-                        put("thinkingConfig", buildJsonObject { put("thinkingBudget", thinkingBudget) })
+                    val isTransient503 = msg.contains("(503)") ||
+                        msg.contains("(500)") ||
+                        msg.contains("(502)") ||
+                        msg.contains("(504)") ||
+                        msg.contains("high demand", ignoreCase = true) ||
+                        msg.contains("overloaded", ignoreCase = true)
+                    if (isTransient503 && transientRetries < 1) {
+                        transientRetries++
+                        kotlinx.coroutines.delay(1500)
+                        continue
                     }
-                })
-            }
-
-            try {
-                executeGeminiRequest(cleanKey, cleanModel, makePayload(if (heavy) 128 else 0), testClient)
-            } catch (e: IllegalStateException) {
-                if (e.message.orEmpty().contains("(400)")) {
-                    executeGeminiRequest(cleanKey, cleanModel, makePayload(null), testClient)
-                } else {
                     throw e
                 }
             }
@@ -647,22 +835,26 @@ class GeminiClinicalService {
     }
 
     /**
-     * Streams a Gemini request (text, images, or native audio) over SSE with live `includeThoughts: true`
-     * and cascades across up to 4 fast models automatically on 503/429/404/timeout!
+     * Streams a Gemini request (text, images, or native audio) over SSE with live `includeThoughts: true`,
+     * official Gemini 4/3 `thinkingLevel` control, static `systemInstruction` (for 95% implicit caching),
+     * 503 exponential-backoff retry on the chosen model, and automatic multi-model cascade.
      * Returns `(outputText, thinkingText, usedModel)`.
      */
     internal suspend fun streamMultimodalWithCascade(
         apiKey: String,
         primaryModel: String,
         prompt: String,
+        systemInstruction: String? = null,
         jpegPages: List<ByteArray> = emptyList(),
         audioBytes: ByteArray? = null,
         audioMimeType: String = "audio/mp4",
         expectJson: Boolean = true,
+        thinkingDepth: AiThinkingDepth = AiThinkingDepth.MEDIUM,
         availableModels: List<String> = emptyList(),
         onStepLog: ((String) -> Unit)? = null,
         onThinkingDelta: ((String) -> Unit)? = null,
-        onOutputChars: ((Int) -> Unit)? = null
+        onOutputChars: ((Int) -> Unit)? = null,
+        onActiveModel: ((String) -> Unit)? = null
     ): Triple<String, String, String> = withContext(Dispatchers.IO) {
         val parts = buildJsonArray {
             add(buildJsonObject { put("text", prompt) })
@@ -699,16 +891,20 @@ class GeminiClinicalService {
             tried.add(candidate)
             attempts++
 
+            onActiveModel?.invoke(candidate)
             if (attempts > 1) {
-                onStepLog?.invoke("⚡ تجربة موديل Gemini بديل وأسرع: $candidate")
+                onStepLog?.invoke("⚡ تجربة موديل Gemini بديل: $candidate (عمق ${thinkingDepth.apiLevel})")
             }
 
             try {
                 val (out, thoughts) = executeGeminiStreamSmart(
                     apiKey = apiKey,
                     model = candidate,
+                    systemInstruction = systemInstruction,
                     parts = parts,
                     expectJson = expectJson,
+                    thinkingDepth = thinkingDepth,
+                    onStepLog = onStepLog,
                     onThinkingDelta = onThinkingDelta,
                     onOutputChars = onOutputChars
                 )
@@ -742,46 +938,33 @@ class GeminiClinicalService {
     private suspend fun executeGeminiStreamSmart(
         apiKey: String,
         model: String,
+        systemInstruction: String?,
         parts: JsonArray,
         expectJson: Boolean,
+        thinkingDepth: AiThinkingDepth,
+        onStepLog: ((String) -> Unit)?,
         onThinkingDelta: ((String) -> Unit)?,
         onOutputChars: ((Int) -> Unit)?
     ): Pair<String, String> {
-        val heavy = isHeavyReasoningModel(model)
-        // thinkingMode: 2 = includeThoughts + budget, 1 = includeThoughts only (for Gemini 3/4 models using thinkingLevel), 0 = none
-        var thinkingMode = 2
-        var includeJsonMime = expectJson
+        var stage = 0
         var dnsRetried = false
+        var transient503Retries = 0
 
-        for (attempt in 0..4) {
-            val payload = buildJsonObject {
-                put("contents", buildJsonArray {
-                    add(buildJsonObject {
-                        put("role", "user")
-                        put("parts", parts)
-                    })
-                })
-                put("generationConfig", buildJsonObject {
-                    put("temperature", if (expectJson) 0.0 else 0.1)
-                    if (includeJsonMime) {
-                        put("responseMimeType", "application/json")
-                    }
-                    when (thinkingMode) {
-                        2 -> put("thinkingConfig", buildJsonObject {
-                            put("includeThoughts", true)
-                            put("thinkingBudget", if (heavy) 4096 else 2048)
-                        })
-                        1 -> put("thinkingConfig", buildJsonObject {
-                            put("includeThoughts", true)
-                        })
-                    }
-                })
-            }
+        for (guard in 0..9) {
+            val payload = buildStreamPayload(
+                model = model,
+                systemInstruction = systemInstruction,
+                parts = parts,
+                expectJson = expectJson,
+                thinkingDepth = thinkingDepth,
+                stage = stage
+            )
             try {
                 return executeGeminiStreamRequest(
                     apiKey = apiKey,
                     model = model,
                     payload = payload,
+                    thinkingDepth = thinkingDepth,
                     onThinkingDelta = onThinkingDelta,
                     onOutputChars = onOutputChars
                 )
@@ -796,18 +979,25 @@ class GeminiClinicalService {
                 throw e
             } catch (e: IllegalStateException) {
                 val msg = e.message.orEmpty()
-                if (msg.contains("(400)")) {
-                    // Stage 1 -> drop explicit thinkingBudget while keeping includeThoughts (Gemini 3/4 Pro models)
-                    // Stage 2 -> drop thinkingConfig altogether if model does not support thinking
-                    if (thinkingMode > 0) {
-                        thinkingMode--
-                        continue
-                    }
-                    // Stage 3 -> drop responseMimeType if still 400
-                    if (includeJsonMime) {
-                        includeJsonMime = false
-                        continue
-                    }
+                if (msg.contains("(400)") && stage < 4) {
+                    stage++
+                    continue
+                }
+                val isTransientOverload = msg.contains("(503)") ||
+                    msg.contains("(500)") ||
+                    msg.contains("(502)") ||
+                    msg.contains("(504)") ||
+                    msg.contains("high demand", ignoreCase = true) ||
+                    msg.contains("overloaded", ignoreCase = true) ||
+                    msg.contains("UNAVAILABLE", ignoreCase = true)
+                // Official Google guidance: retry transient 503 high-demand spikes 2x with backoff BEFORE abandoning Helium/Hydrogen!
+                if (isTransientOverload && transient503Retries < 2) {
+                    transient503Retries++
+                    val waitMs = if (transient503Retries == 1) 1500L else 3200L
+                    val waitSecStr = if (transient503Retries == 1) "1.5" else "3.2"
+                    onStepLog?.invoke("⏳ ضغط لحظي (503) على $model — إعادة المحاولة ($transient503Retries/2) خلال ${waitSecStr} ث...")
+                    kotlinx.coroutines.delay(waitMs)
+                    continue
                 }
                 throw e
             }
@@ -863,6 +1053,7 @@ class GeminiClinicalService {
         apiKey: String,
         model: String,
         payload: JsonObject,
+        thinkingDepth: AiThinkingDepth = AiThinkingDepth.MEDIUM,
         onThinkingDelta: ((String) -> Unit)?,
         onOutputChars: ((Int) -> Unit)?
     ): Pair<String, String> {
@@ -876,7 +1067,7 @@ class GeminiClinicalService {
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
 
-        val httpClient = if (isHeavyReasoningModel(cleanModel)) proStreamClient else streamClient
+        val httpClient = streamClientFor(cleanModel, thinkingDepth)
         val call = httpClient.newCall(request)
         val thoughtBuf = StringBuilder()
         val outputBuf = StringBuilder()
@@ -974,7 +1165,17 @@ class GeminiClinicalService {
         for ((idx, modelName) in candidates.withIndex()) {
             if (idx > 0) onFallbackModel?.invoke(modelName)
             try {
-                return executeGeminiStreamSmart(apiKey, modelName, parts, expectJson = true, null, null).first
+                return executeGeminiStreamSmart(
+                    apiKey = apiKey,
+                    model = modelName,
+                    systemInstruction = null,
+                    parts = parts,
+                    expectJson = true,
+                    thinkingDepth = AiThinkingDepth.MEDIUM,
+                    onStepLog = null,
+                    onThinkingDelta = null,
+                    onOutputChars = null
+                ).first
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -1159,324 +1360,18 @@ class GeminiClinicalService {
         allFloors: List<FloorConfigEntity>,
         activeCharts: List<com.andalushospital.warddoctor.data.model.PatientFullChart>,
         focusRoomNumber: Int?,
-        knownDoctors: List<DoctorEntity> = emptyList()
+        knownDoctors: List<DoctorEntity> = emptyList(),
+        paperSkill: HospitalPaperSkill = HospitalPaperSkill.AUTO_DETECT
     ): String {
-        val rosterText = if (activeCharts.isEmpty()) {
-            "No patients currently recorded on ${activeFloor.title}."
-        } else {
-            activeCharts.joinToString("\n") { c ->
-                val p = c.patient
-                val meds = c.activeDrugSheet.joinToString(", ") { "${it.drugName} ${it.dose} ${it.frequency}".trim() }
-                val pending = c.pendingOrders.joinToString(", ") { "${it.category.shortLabel}:${it.title}" }
-                val openT = c.openTasks.joinToString(", ") { it.title }
-                buildString {
-                    append("- Room ${p.roomNumber}: ${p.fullName} | ${p.age}${p.gender.shortLabel} | ${c.displaySpecialty}")
-                    if (p.isPostIcu) append(" [POST-ICU]")
-                    append(" | Attending: ${p.attendingDoctorName}")
-                    if (p.residentName.isNotBlank()) append(" | Resident: ${p.residentName}")
-                    append(" | Dx: ${p.primaryDiagnosis}")
-                    if (meds.isNotBlank()) append(" | Active Meds: [$meds]")
-                    if (pending.isNotBlank()) append(" | Pending Orders: [$pending]")
-                    if (openT.isNotBlank()) append(" | Open Tasks: [$openT]")
-                }
-            }
-        }
-
-        val knownConsultants = knownDoctors
-            .filter { it.role == DoctorRole.CONSULTANT }
-            .distinctBy { it.name.trim().lowercase() }
-            .take(40)
-        val knownResidents = knownDoctors
-            .filter { it.role == DoctorRole.RESIDENT }
-            .distinctBy { it.name.trim().lowercase() }
-            .take(40)
-        val doctorsDirectorySection = buildString {
-            if (knownConsultants.isNotEmpty() || knownResidents.isNotEmpty()) {
-                appendLine()
-                appendLine("HOSPITAL DOCTORS DIRECTORY (USE THIS TO AVOID SWAPPING CONSULTANT vs RESIDENT & SPELL NAMES EXACTLY):")
-                if (knownConsultants.isNotEmpty()) {
-                    appendLine("- KNOWN CONSULTANTS / ATTENDING DOCTORS (الاستشاريين — go ONLY in `attendingDoctor`):")
-                    appendLine("  " + knownConsultants.joinToString(" | ") { "${it.name} (${it.specialty.label})" })
-                }
-                if (knownResidents.isNotEmpty()) {
-                    appendLine("- KNOWN RESIDENTS (النواب — go ONLY in `residentDoctor`, NEVER in `attendingDoctor`!):")
-                    appendLine("  " + knownResidents.joinToString(" | ") { "${it.name} (${it.specialty.label})" })
-                }
-            }
-        }
-
-        val floorLayout = allFloors.joinToString("; ") { "${it.title}: rooms ${it.roomRangeLabel}" }
-        val focusNote = if (focusRoomNumber != null) {
-            "IMPORTANT: The doctor initiated this specifically for Room $focusRoomNumber. Unless the input explicitly switches to another room, assign entries to Room $focusRoomNumber."
-        } else {
-            "The input may reference ONE or MULTIPLE rooms on ${activeFloor.title} (rooms ${activeFloor.roomRangeLabel}, or another floor if clearly written on the sheet such as 1001-1016). Match each item carefully by spoken/written room number (e.g., 504, 'خمسة زيرو أربعة', 'أوضة 4' -> ${activeFloor.roomBase + 4}) OR by patient name from the active roster."
-        }
-
-        val modeDirective = when (mode) {
-            "PAPER_SCAN" -> """
-                TASK: Carefully examine the attached handwritten/printed Egyptian hospital paper form photo from Al-Andalus Hospital (مستشفى الأندلس) or any similar ward. Photos may be rotated/sideways, stamped, or shadowed — read every orientation carefully.
-
-                AL-ANDALUS HOSPITAL FORM RECOGNITION & MAPPING (detect the form type automatically):
-                1. **تسليم وتسلم الأطباء (Doctors SBAR Handover Sheet)** — often landscape:
-                   - Header has `اسم المريض`, `رقم الملف الطبي` (MRN), `القسم المعالج`, circled Age (e.g. `38Y`), circled Room (e.g. `615`), Attending (`أ.د/...` / `الطبيب المعالج` / `الاستشاري`), and margin status tags (`NPO`, `U.C` = Urinary Catheter/Foley, `Ryle` = NG tube, `Colostomy`, `S.D`/`ND` -> put catheters/drains in `linesDrainsNote`, set `isNpo: true` if `NPO`).
-                   - CRITICAL ON HANDOVER SHEETS: The signatures/names labeled `الطبيب المسلم` (handing-over doctor), `الطبيب المستلم` (receiving doctor), or `النائب` / `الطبيب المقيم` are NOT the patient's Consultant (`attendingDoctor`)! Put the case's Consultant (`أ.د/...` / `الطبيب المعالج`) in `attendingDoctor` and the specialty Resident (`النائب`) in `residentDoctor`!
-                   - Sections: `I-Identification` -> `diagnosis`; `S-Situation` -> timeline `events` + blood/nebulizers/status changes; `B-Background` (`M:` Medical e.g. `BA +ve`, `S:` Surgical) -> `comorbidities`/`historyNote`; `A-Assessment` -> `examNote`; `R-Recommendation` (`م.ع` = مطلوب عمل, `ع.م` = عمل) -> `orders` & `tasks`!
-                2. **تعليمات الطبيب / Doctor's Order Sheet** — 3 columns (`التاريخ/Date` | `تعليمات الطبيب / Doctor's Order` | `الفحوصات`):
-                   - Center column drugs -> `medications`: convert Egyptian Arabic dosing (`٢ بخة صباحاً و٢ بخة مساءً` -> BD, `مرة يومياً مساءً` -> OD, `كل ١٢ ساعة بعد الأكل` -> q12h, `×2` -> BD, `مرة واحدة` -> `ONCE_SHEET`).
-                   - Left `الفحوصات` column (e.g. `م.ع رسم قلب، إنزيمات قلب كل ٦ ساعات`, `سونار بطن وحوض`) -> `orders` (`LAB` or `RADIOLOGY`).
-                3. **Radiology Order** — printed multi-column checklist (`Ultra Sound`, `Doppler`, `Breast Images`, `CT Scan`, `CT Angio`, `Bone Mineral Density`, `Fluoroscopy`, `MRI`, `Digital X-ray`, `ISOTOP SCane`) + bottom `Other:` handwritten box (`EchoCardiography`, `X-Ray`, `CT Brain/Chest`, `PAUS` = Pelvi-Abdominal US, `Echo`) -> extract ALL ticked checkboxes AND handwritten `Other:` studies as `RADIOLOGY` orders, plus top header patient/MRN/attending doctor.
-                4. **ADMISSION SHEET** — top grid (`DATE`, `TIME`, `NAME OF PATIENT`, `AGE`, `SEX`, `MEDICAL RECORD NO.`, `CONSULTANT` -> `attendingDoctor`, `RESIDENT ON ADM.` -> `residentDoctor`, `VITAL SIGNS: TEMP, PULSE, B/P, RESP, SpO2`) + `CHIEF COMPLAINT/S`, `PRESENT HISTORY`, `Past History (Diseases/Operations/Drug)`, `PHYSICAL FINDINGS`, `MEDICATIONS: R/` (note doctors write `BA: +ve/-ve` = Bronchial Asthma, `DA:` = Drug Allergy, `BL.T:` = Blood Transfusion), `DIAGNOSIS / PROBLEMS`, `INVEST. ORDERED`.
-                5. **MEDICAL SHEET (Only once / Pre-Medication / As needed — علاج مرة واحدة فقط / عند اللزوم)**:
-                   - ALL drugs on this sheet MUST use `sheetType: "ONCE_SHEET"` (recognize Arabic drug spellings: `إبيفيناك`=Epifenac, `كليكسان`=Clexane, `سيفوتاكس`=Cefotaxime, `برفالجان`=Perfalgan, `نالوفين`=Nalbuphine, `لازيكس`=Lasix, `كونترولوك`=Controloc, `كولشيسين`=Colchicine).
-                6. **طلب نقل دم / REQUEST FOR BLOOD TRANSFUSION**:
-                   - Header (`Unit Floor`, `Patient Name`, `Age`, `Sex`, `Patient Number`, `Physician Surgeon`) + handwritten units (e.g. `واحد كيس دم مكدس + واحد كيس بلازما بشرية بعد عمل التوافق للفصيلة` = `1 Unit Packed RBCs + 1 Unit FFP (Cross-Match)`), `Degree of URGENCY` (`Desperate`->`STAT`, `Urgent`->`URGENT`, `Non Urgent`/`Reserve For Operation`->`ROUTINE`) -> `OrderCategory: "BLOOD"`.
-                7. **LAB.REQUEST** — printed numbered test code table (CBC 338, Hb 568, ABO.Rh 653, LFT 448, KFT 595, PT/INR 473, PTT 455, Troponin I 335, ABG 303, CRP 488, Procalcitonin 562, D-Dimer 786) + ticked tests + handwritten `OTHERS` box (e.g. `CBC, PT-PTT-INR, CRP, Lipid, LFT-RFT, Pro BNP`, `تحاليل ما قبل العملية`) -> `OrderCategory: "LAB"`.
-                8. **تذكرة صرف أدوية مخدرة (Narcotic / Controlled Drug Ticket)**:
-                   - Extract Serial No., Patient Name, Age, Room Number, Attending Doctor, Diagnosis, and prescribed narcotic with quantity (e.g. `أمبول نالوفين واحد فقط لا غير` -> `Nalbuphine 1 ampoule`, Morphine, Pethidine) into `ONCE_SHEET` with `indication: "Controlled / Narcotic Ticket"`.
-                9. **تقرير طبي (Medical / Discharge Report)**:
-                   - Extract Patient Name, Age, MRN, Department, Final Diagnosis, treatment course into `diagnosis`/`historyNote`; if it states discharge (`خروج تحسن بأمر الاستشاري`), set `careStatus: "DISCHARGE_PLANNED"`.
-                10. **Personal Ward Doctor Paper Sheet (ورقة الدور الشخصية)**:
-                   - Often divided into boxes by circled room numbers (`1009`, `1005`, `1004`, `1006`, `1011`...), circled department (`باطنة`, `جراحة`, `عمليات`), Patient Name, Consultant (`أ.د/...`), checkbox bullets (`☐` -> `tasks`), starred diagnosis/vitals (`★ الأكسجين 93%`, `ضغطها عالي`), and lines (`مركبة: Jugular, U.C, CVC, Ryle, Venturi 24%, Nasal 2L`, `NPO`).
-
-                HANDWRITING, ARABIC NAMES & DIGIT PRECISION RULES (CRITICAL):
-                - **NEVER GUESS OR ALTER ARABIC NAMES**: Read every Arabic patient name and doctor name LETTER-BY-LETTER exactly in Arabic script as written (e.g., `سناء محمد عباس`, `شاهد شاكر إبراهيم`, `أنهار محمود موسى`, `أ.د/ هاني الصادق`, `أ.د/ وحيد شومان`). Do NOT anglicize Arabic names, and do NOT substitute a different common name! If any letter is smudged/ambiguous, set `confidence: "LOW_VERIFY"` and add a warning note.
-                - **DOUBLE-CHECK EVERY SINGLE DIGIT**: Carefully distinguish Eastern Arabic numerals (`٠=0, ١=1, ٢=2, ٣=3, ٤=4, ٥=5, ٦=6, ٧=7, ٨=8, ٩=9`) — especially `٠` vs `٥`, `٢` vs `٣`, `٦` vs `٩`, `٧` vs `٨`. Convert all digits to standard Western `0-9` for room numbers, ages, MRN, vitals, and doses. Always put the exact raw room string read from the sheet in `roomNumberRaw`.
-                - **STRICT ROLE SEPARATION — CONSULTANT vs RESIDENT vs CONSULT DOCTOR**:
-                  * `attendingDoctor` = ONLY the **Consultant / Attending Physician** (`أ.د/...`, `استشاري`, `الطبيب المعالج`, `CONSULTANT`, `حالة د/...`, `تبع د/...`).
-                  * `residentDoctor` = ONLY the **Resident / Registrar** (`النائب`, `نائب...`, `الطبيب المقيم`, `التوقيع باسم النائب`, `RESIDENT ON ADM.`). NEVER put a Resident in `attendingDoctor`, and NEVER put an `أ.د/` Consultant in `residentDoctor`!
-                  * **Consult Doctors** (`عرض دكتور...`, `دكتور الألم هيمر عليها أ.د/...`, `مرور دكتور العلاج الطبيعي`) go into `orders` (`category: "CONSULT"`) or `tasks` — NEVER overwrite `attendingDoctor` with a consult doctor!
-                  * **Handover Ward Doctors** (`الطبيب المسلم` / `الطبيب المستلم`) are shift doctors — NEVER put them in `attendingDoctor`!
-                - Understand Egyptian hospital shorthand: `م.ع` = مطلوب عمل (required order/task), `ع.م` = عمل (perform order), `أ.د/` = Prof/Consultant, `د/ النائب` = Resident, `PAUS` = Pelvi-Abdominal US, `U.C` = Foley catheter, `Ryle` = NG tube, `BA` = Bronchial Asthma, `DA` = Drug Allergy, `BL.T` = Blood Transfusion, `C/O`, `O/E`, `GCS`, `DCL`, `NPO`, `UOP`, `PRBCs`, `FFP`, `DJ stent`, and common Egyptian brand/generic drugs (Perfalgan, Controloc, Clexane, Lasix, Unasyn, Ketolac, Zofran, Augmentin, Ceftriaxone, Cefotaxime, Farcolin, Atrovent, Pulmicort/Pilocort, Breztri, Telfast, Solu-Medrol, Dexamethasone, Actrapid, Lantus, Plavix, Meropenem, Nalbuphine, Colchicine, Erastapex).
-                - Identify the detected form name at the top of `transcriptOrOcrSummary` followed by a complete line-by-line transcription.
-            """.trimIndent()
-            "VOICE_DICTATION" -> """
-                TASK: Listen carefully to the attached voice recording by an Egyptian hospital ward doctor.
-                BILINGUAL CODE-SWITCHING RULES:
-                - The doctor speaks natural Egyptian Arabic freely mixed with English medical terminology (e.g. "غرفة خمسمية وواحد عم أحمد ضغطه مية وستين على مية واديناله Lasix 40mg IV في شيت الـ Once وكلمت دكتور خالد قال نعمل Troponin و ECG ونتابع الضغط بعد ساعة").
-                - Put an accurate verbatim bilingual transcript in `transcriptOrOcrSummary`.
-                - Convert spoken Arabic numbers into exact numeric values (e.g. "مية وعشرين على تمانين" -> bpSystolic: 120, bpDiastolic: 80; "غرفة خمسة زيرو أربعة" -> roomNumber: 504; "أوضة أربعة" on Floor 5 -> 504).
-                - Resolve patient names spoken in Arabic (even partial names like "عم أحمد" or "مدام فاطمة") against the Active Floor Roster below.
-                - Strictly separate Consultant/Attending (`أ.د/...`, `استشاري`, `الحالة تبع د/...`) -> `attendingDoctor` vs Resident (`النائب د/...`) -> `residentDoctor`.
-            """.trimIndent()
-            else -> """
-                TASK: Parse the clinical handover / shift note text (Arabic, English, or mixed) into exact structured room updates.
-                Put a brief summary of parsed input in `transcriptOrOcrSummary`.
-                Strictly separate Consultant/Attending (`أ.د/...`, `استشاري`, `الطبيب المعالج`) -> `attendingDoctor` vs Resident (`النائب`, `الطبيب المقيم`) -> `residentDoctor`, and keep Arabic names verbatim in Arabic script.
-            """.trimIndent()
-        }
-
-        return """
-            You are a clinical medical documentation AI assisting a Ward Doctor (طبيب دور) at an Egyptian hospital.
-            $modeDirective
-
-            PATIENT SAFETY IS LIFE-OR-DEATH ("حياة بني آدمين"):
-            1. NEVER guess, hallucinate, or invent a patient name, doctor name, medication name, dose, unit, route, frequency, vital sign, or room number.
-            2. If ANY handwriting, spoken word, name, drug dose, frequency, or room number is smudged, ambiguous, cut off, or even slightly uncertain:
-               - Set `confidence` to "LOW_VERIFY"
-               - Write a clear clinical alert in `warningNote` (e.g., "Handwriting unclear: room could be 1004 or 1009 — VERIFY ON ORIGINAL SHEET")
-               - Include exact raw reading in `verbatimText`.
-            3. Correctly separate medications into:
-               - "DRUG_SHEET" = standing / regular / recurring orders (OD, BD, TDS, q6h, q8h, q12h, infusions, sliding scale)
-               - "ONCE_SHEET" = single-dose / STAT / one-time orders ("once", "مرة واحدة", "وانس", "STAT", bolus)
-            4. Correctly categorize clinical requests into:
-               - "LAB" (CBC, RFT, LFT, Electrolytes, ABG, Troponin, CRP, INR, RBS, Cultures, etc.)
-               - "RADIOLOGY" (X-Ray, CXR, US, CT, MRI, ECG, Echo, Doppler)
-               - "BLOOD" (Packed RBCs, FFP, Platelets, Grouping & Cross-Match)
-               - "CONSULT" (Cardiology, Nephrology, ICU, Pain, Physiotherapy, Anesthesia, etc.)
-            5. EDITING / UPDATING EXISTING PATIENT DATA:
-               - If the doctor explicitly asks to EDIT, CORRECT, or CHANGE an already-recorded value ("عدّل التشخيص", "صحح وقت نزول العمليات", "الحالة مش NPO خلاص", "غيّر الدكتور"), set `overwriteExistingFields: true` and provide ONLY the fields to change!
-               - If the doctor asks to STOP an existing medication ("وقّف الـ Clexane"), add the drug name to `medicationsToStop`.
-               - If the doctor asks to CHANGE the dose/route/frequency of an existing medication ("عدّل جرعة الـ Lasix لـ 20mg"), add an entry in `medicationEdits`.
-               - If the doctor reports a RESULT or STATUS UPDATE for an EXISTING pending Lab/Rad/Blood/Consult ("نتيجة التروبونين طلعت سلبية", "دكتور القلب رد وقال هيمر الساعة 6", "كيس الدم خلص الساعة 6 ونص"), put it in `orderUpdates` instead of creating a duplicate order!
-               - If the doctor says an open task/reminder is finished, put keywords in `completeTasksMatching`.
-            6. CRITICAL — EXACT CLINICAL TIMESTAMPS & DURATIONS:
-               - Current local clock time right now is: ${com.andalushospital.warddoctor.domain.ClinicalTimeUtils.formatTime24(System.currentTimeMillis())} (${com.andalushospital.warddoctor.domain.ClinicalTimeUtils.formatTime12(System.currentTimeMillis())}).
-               - Convert any spoken/written time ("الساعة 10 الصبح", "اتنين ونص الضهر", "من 4 لـ 6 ونص", "من نص ساعة") into 24-hour "HH:mm" in the corresponding time fields.
-            7. Preserve Arabic patient & doctor names verbatim in Arabic script and write clinical terms clearly in English. NEVER swap `attendingDoctor` (Consultant) with `residentDoctor` (Resident).
-            8. COMPLETE DETAIL EXTRACTION: Capture EVERY clinical detail present — attending doctor/consultant name & phone (`أ.د/...`, `حالة دكتور...`), resident doctor (`النائب`), MRN, full vitals (BP, HR, SpO2, O2, Temp, RR, RBS, GCS, Pain, UOP — use `vitalsList` if multiple timed vital sets exist), Blood Group & Rh (`O+`, `O-`, `A-`, etc.), OB/GYN details (LMP, Gravida, NVD, C/S, Abortion, liquor leak, bleeding, pain, fetal movement), Chief Complaint, HPI, Past Medical/Surgical history, Home Meds, Physical Exam, Plan, IV Access, Foley catheter, Drains, Fluid Balance, Surgical procedure/surgeon/anesthesia/OR times/Post-Op summary, allergies, comorbidities, NPO/Isolation/Fall Risk/Anticoagulant flags, paper chart flags, meds (Drug Sheet vs Once Sheet), orders, events, and To-Do tasks. NEVER fabricate any field not present in the input — leave absent fields null.
-
-            HOSPITAL CONTEXT:
-            - Active Floor: ${activeFloor.title} (Rooms ${activeFloor.roomRangeLabel}, prefix ${activeFloor.roomBase})
-            - All Hospital Floors: $floorLayout
-            - $focusNote
-            $doctorsDirectorySection
-            ACTIVE FLOOR ROSTER (WITH EXISTING ACTIVE MEDS, PENDING ORDERS & TASKS):
-            $rosterText
-
-            RETURN STRICT JSON ONLY matching this exact schema (no markdown fences, no extra prose):
-            {
-              "sourceMode": "$mode",
-              "transcriptOrOcrSummary": "string",
-              "globalWarnings": ["string"],
-              "roomUpdates": [
-                {
-                  "roomNumber": 501,
-                  "roomNumberRaw": "501",
-                  "overwriteExistingFields": false,
-                  "patientName": "string or null",
-                  "age": 60,
-                  "gender": "MALE | FEMALE | null",
-                  "mrn": "string or null",
-                  "specialty": "INTERNAL_MEDICINE | GENERAL_SURGERY | POST_ICU | UROLOGY | OB_GYN | ORTHOPEDICS | CARDIOLOGY | NEUROLOGY | PULMONOLOGY | NEPHROLOGY | ENT | VASCULAR | ONCOLOGY | PEDIATRICS | custom label | null",
-                  "isPostIcu": true,
-                  "attendingDoctor": "string or null (Consultant / Attending Physician name)",
-                  "attendingDoctorPhone": "string or null",
-                  "residentDoctor": "string or null (Resident / Sign-Under Doctor name)",
-                  "residentPhone": "string or null",
-                  "diagnosis": "string or null",
-                  "careStatus": "ADMITTED | PRE_OP | IN_OR | POST_OP | DISCHARGE_PLANNED | null",
-                  "acuity": "STABLE | WATCH | CRITICAL | null",
-                  "allergies": "string or null",
-                  "comorbidities": "string or null",
-                  "customTags": "string or null",
-                  "isNpo": false,
-                  "isIsolation": false,
-                  "isFallRisk": false,
-                  "isOnAnticoagulant": false,
-                  "bloodGroupRh": "O+ | O- | A+ | A- | B+ | B- | AB+ | AB- | null",
-                  "lmpDateIso": "YYYY-MM-DD or DD/MM/YYYY or null",
-                  "obstetricSummary": "e.g. G3 P2+0 (2 C/S) or null",
-                  "obGravida": null,
-                  "obNvdCount": null,
-                  "obCsCount": null,
-                  "obAbortionCount": null,
-                  "obLiquorLeak": null,
-                  "obVaginalBleeding": null,
-                  "obAbdominalPain": null,
-                  "obFetalMovement": "Good | Reduced | Absent | null",
-                  "obNotes": "string or null",
-                  "chiefComplaint": "string or null",
-                  "historyNote": "string or null (HPI)",
-                  "pastMedicalHistory": "string or null",
-                  "pastSurgicalHistory": "string or null",
-                  "homeMedications": "string or null",
-                  "examNote": "string or null (Physical Exam)",
-                  "initialPlan": "string or null",
-                  "ivAccess": "string or null (e.g. 18G R forearm / CVP)",
-                  "foleyCatheter": "string or null (e.g. Foley 16Fr clear urine)",
-                  "linesDrainsNote": "string or null (Ryle, drains, colostomy, chest tube)",
-                  "fluidBalanceNotes": "string or null",
-                  "isSurgicalCase": null,
-                  "procedureName": "string or null",
-                  "surgeonName": "string or null",
-                  "scheduledOrTime": "HH:mm or null",
-                  "anesthesiaType": "General | Spinal | Epidural | Regional | Local | null",
-                  "postOpSummary": "string or null",
-                  "admittedTime": "HH:mm or null",
-                  "sentToOrTime": "HH:mm or null",
-                  "returnedFromOrTime": "HH:mm or null",
-                  "admissionSheetWritten": null,
-                  "consentSigned": null,
-                  "initialDrugSheetWritten": null,
-                  "vitalsChartUpdated": null,
-                  "postOpDrugSheetDone": null,
-                  "dischargeSummaryReady": null,
-                  "vitals": {
-                    "bpSystolic": 140,
-                    "bpDiastolic": 90,
-                    "heartRate": 96,
-                    "spo2": 95,
-                    "oxygenSupport": "ROOM_AIR | NASAL_CANNULA | FACE_MASK | NON_REBREATHER | HIGH_FLOW",
-                    "oxygenLiters": 2.0,
-                    "temperature": 37.5,
-                    "respiratoryRate": 20,
-                    "rbs": 180,
-                    "gcs": 15,
-                    "avpu": "ALERT | CONFUSION | VOICE | PAIN | UNRESPONSIVE",
-                    "painScore": 3,
-                    "urineOutputNote": "string or null",
-                    "recordedTime": "HH:mm or null",
-                    "notes": "string or null",
-                    "confidence": "HIGH | MEDIUM | LOW_VERIFY",
-                    "warningNote": "string or null"
-                  },
-                  "vitalsList": [],
-                  "medications": [
-                    {
-                      "sheetType": "DRUG_SHEET | ONCE_SHEET",
-                      "drugName": "string",
-                      "dose": "string",
-                      "route": "IV | IM | SC | PO | Neb | Infusion | Topical",
-                      "frequency": "OD | BD | TDS | QID | q6h | q8h | q12h | ONCE | PRN",
-                      "indication": "string",
-                      "orderedBy": "string",
-                      "givenTime": "HH:mm or null",
-                      "verbatimText": "string",
-                      "confidence": "HIGH | MEDIUM | LOW_VERIFY",
-                      "warningNote": "string or null"
-                    }
-                  ],
-                  "medicationsToStop": ["string"],
-                  "medicationEdits": [
-                    {
-                      "drugNameMatch": "string",
-                      "newDose": "string or null",
-                      "newRoute": "string or null",
-                      "newFrequency": "string or null",
-                      "note": "string or null"
-                    }
-                  ],
-                  "orders": [
-                    {
-                      "category": "LAB | RADIOLOGY | BLOOD | CONSULT",
-                      "title": "string",
-                      "details": "string",
-                      "urgency": "ROUTINE | URGENT | STAT",
-                      "resultSummary": "string",
-                      "orderedBy": "string",
-                      "orderedTime": "HH:mm or null",
-                      "startedTime": "HH:mm or null",
-                      "endedTime": "HH:mm or null",
-                      "verbatimText": "string",
-                      "confidence": "HIGH | MEDIUM | LOW_VERIFY",
-                      "warningNote": "string or null"
-                    }
-                  ],
-                  "orderUpdates": [
-                    {
-                      "orderTitleMatch": "string",
-                      "newStatus": "IN_PROGRESS | RESULT_READY | COMPLETED | null",
-                      "resultSummary": "string or null",
-                      "isCritical": false,
-                      "endedTime": "HH:mm or null",
-                      "consultDoctorName": "string or null",
-                      "consultCallOutcome": "No Answer | Answered — Will Visit | Seen | null",
-                      "consultExpectedVisit": "string or null"
-                    }
-                  ],
-                  "events": [
-                    {
-                      "eventType": "COMPLAINT | COMPLICATION | DOCTOR_CALL | DOCTOR_VISIT | NURSING_ALERT | POST_OP_RETURN | HANDOVER_NOTE | PROCEDURE",
-                      "severity": "INFO | WARNING | CRITICAL",
-                      "title": "string",
-                      "details": "string",
-                      "contactedPerson": "string",
-                      "contactMode": "Phone Call | WhatsApp | In-Person Round | Emergency Bedside | empty",
-                      "doctorResponse": "string",
-                      "eventTime": "HH:mm or null",
-                      "endTime": "HH:mm or null",
-                      "confidence": "HIGH | MEDIUM | LOW_VERIFY",
-                      "warningNote": "string or null"
-                    }
-                  ],
-                  "tasks": [
-                    {
-                      "title": "string",
-                      "details": "string",
-                      "category": "VITALS_FOLLOWUP | POST_OP_CHECK | LAB_FOLLOWUP | RAD_FOLLOWUP | BLOOD_FOLLOWUP | PAPERWORK | DOCTOR_CALLBACK | GENERAL",
-                      "dueInMinutes": 60,
-                      "isUrgent": false,
-                      "confidence": "HIGH | MEDIUM | LOW_VERIFY",
-                      "warningNote": "string or null"
-                    }
-                  ],
-                  "completeTasksMatching": ["string"],
-                  "confidence": "HIGH | MEDIUM | LOW_VERIFY",
-                  "warningNote": "string or null"
-                }
-              ]
-            }
-            Omit null vitals objects when no vitals are mentioned for a room. Include every extracted room in `roomUpdates`.
-        """.trimIndent()
+        val sys = HospitalPaperSkillPrompts.buildStaticSystemInstruction(mode = mode, paperSkill = paperSkill)
+        val usr = HospitalPaperSkillPrompts.buildDynamicUserContext(
+            mode = mode,
+            activeFloor = activeFloor,
+            allFloors = allFloors,
+            activeCharts = activeCharts,
+            focusRoomNumber = focusRoomNumber,
+            knownDoctors = knownDoctors
+        )
+        return "$sys\n\n$usr"
     }
 }

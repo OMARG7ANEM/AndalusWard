@@ -393,6 +393,13 @@ fun SettingsAndCustomizationScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
+                    if (editingProvider == AiProvider.GEMINI) {
+                        com.andalushospital.warddoctor.ui.components.AiThinkingDepthBar(
+                            selectedDepth = prefs.aiThinkingDepth,
+                            onSelectDepth = { viewModel.setAiThinkingDepth(it) }
+                        )
+                    }
+
                     val isTestingThis = aiState.isLoading && aiState.isTestingConnection
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(

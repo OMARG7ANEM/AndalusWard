@@ -56,17 +56,23 @@ class ClinicalAiRouter(
                             msg.contains("Failed to connect", ignoreCase = true)
                         val isUserProChoice = GeminiClinicalService.isHeavyReasoningModel(slot.effectiveModel)
                         val isNotFound = msg.contains("(404)")
-                        // Never silently downgrade a user-selected Pro model to Flash-Lite unless the model ID doesn't exist (404)!
-                        if (isAuthOrOffline || (isUserProChoice && !isNotFound)) {
+                        if (isAuthOrOffline) {
                             Result.failure(err)
                         } else {
                             onStep?.invoke("🔍 جلب الموديلات المفعّلة على مفتاحك")
                             val discovered = geminiService.listAvailableModels(slot.cleanKey).getOrNull().orEmpty()
-                            val alts = GeminiClinicalService.buildFastCandidateChain(
+                            val rawAlts = GeminiClinicalService.buildFastCandidateChain(
                                 primaryModel = slot.effectiveModel,
                                 discoveredModels = discovered,
-                                maxCandidates = 4
-                            ).drop(1).take(3)
+                                maxCandidates = 5
+                            ).drop(1)
+                            // Never silently downgrade a user-selected Helium/Hydrogen/Pro model to Flash-Lite!
+                            // Only try sibling high-tier models (e.g. gemini-helium <-> gemini-4-helium <-> gemini-4-hydrogen) unless 404.
+                            val alts = if (isUserProChoice && !isNotFound) {
+                                rawAlts.filter { GeminiClinicalService.isHeavyReasoningModel(it) }.take(2)
+                            } else {
+                                rawAlts.take(3)
+                            }
 
                             for (alt in alts) {
                                 onStep?.invoke("⚡ تجربة بديل: $alt")
@@ -94,6 +100,7 @@ class ClinicalAiRouter(
         activeCharts: List<PatientFullChart>,
         focusRoomNumber: Int? = null,
         doctorNote: String = "",
+        paperSkill: HospitalPaperSkill = HospitalPaperSkill.AUTO_DETECT,
         knownDoctors: List<DoctorEntity> = emptyList(),
         cachedGeminiModels: List<String> = emptyList(),
         preferredProviderOverride: AiProvider? = null,
@@ -102,38 +109,43 @@ class ClinicalAiRouter(
         if (jpegPages.isEmpty()) {
             return Result.failure(IllegalArgumentException("التقط أو اختر صورة ورقة واحدة على الأقل."))
         }
-        val basePrompt = geminiService.buildClinicalExtractionPrompt(
+        // Static systemInstruction stays byte-identical across scans -> unlocks Gemini 4's 95% Implicit Context Cache!
+        val systemInstruction = HospitalPaperSkillPrompts.buildStaticSystemInstruction(
             mode = "PAPER_SCAN",
-            activeFloor = activeFloor,
-            allFloors = allFloors,
-            activeCharts = activeCharts,
-            focusRoomNumber = focusRoomNumber,
-            knownDoctors = knownDoctors
+            paperSkill = paperSkill
         )
-        val promptWithNote = if (doctorNote.isNotBlank()) {
-            "$basePrompt\n\nDOCTOR'S OPTIONAL NOTE ABOUT THIS PAPER (HIGH-PRIORITY CONTEXT): ${doctorNote.trim()}"
-        } else {
-            basePrompt
-        }
+        val thinkingDepth = prefs.aiThinkingDepth
         val chain = buildProviderChain(prefs, preferredProviderOverride)
 
         // Single-page fast path
         if (jpegPages.size == 1) {
             val kb = (jpegPages.first().size / 1024).coerceAtLeast(1)
-            return runFailoverChain(
+            val userPrompt = HospitalPaperSkillPrompts.buildDynamicUserContext(
+                mode = "PAPER_SCAN",
+                activeFloor = activeFloor,
+                allFloors = allFloors,
+                activeCharts = activeCharts,
+                focusRoomNumber = focusRoomNumber,
+                knownDoctors = knownDoctors,
+                doctorNote = doctorNote
+            )
+            return runFailoverChainTracked(
                 chain = chain,
-                initialLog = "📄 قراءة الصفحة بوضوح عالٍ (${kb} KB)...",
+                initialLog = "📄 مهارة: ${paperSkill.labelAr} • عمق التفكير: ${thinkingDepth.apiLevel} (${kb} KB)...",
                 onProgress = onProgress
-            ) { slot, emitStep, emitThinking, emitChars ->
+            ) { slot, emitStep, emitThinking, emitChars, emitActiveModel ->
                 val (raw, thinking, usedModel) = executeMultimodalSlot(
                     slot = slot,
-                    prompt = promptWithNote,
+                    systemInstruction = systemInstruction,
+                    userPrompt = userPrompt,
                     jpegPages = jpegPages,
                     expectJson = true,
+                    thinkingDepth = thinkingDepth,
                     cachedGeminiModels = cachedGeminiModels,
                     onStep = emitStep,
                     onThinking = emitThinking,
-                    onChars = emitChars
+                    onChars = emitChars,
+                    onActiveModel = emitActiveModel
                 )
                 emitStep("✓ استلام الرد — جاري تنظيم البيانات السريرية للتحقق...")
                 val parsed = geminiService.parseExtractionJson(raw, "PAPER_SCAN")
@@ -142,7 +154,7 @@ class ClinicalAiRouter(
         }
 
         // Multi-page precision path: analyze ONE page at a time so vision attention stays 100% sharp
-        // and room numbers / vitals / names NEVER bleed across pages, then deterministically merge!
+        // and room numbers / vitals / names NEVER bleed across pages, while reusing the cached systemInstruction!
         val startMs = System.currentTimeMillis()
         val pageResults = mutableListOf<AiExtractionResult>()
         val combinedThoughts = StringBuilder()
@@ -152,29 +164,35 @@ class ClinicalAiRouter(
         for ((idx, pageBytes) in jpegPages.withIndex()) {
             val pageNum = idx + 1
             val kb = (pageBytes.size / 1024).coerceAtLeast(1)
-            val pagePrompt = """
-                SINGLE-PAGE PRECISION MODE (PAGE $pageNum OF ${jpegPages.size}):
-                - Examine ONLY this single attached image (Page $pageNum) at full detail.
-                - Double-check EVERY room number, patient name, consultant vs resident name, vital sign, and drug dose on THIS page before outputting JSON.
-                - Never guess numbers or carry over anything not visible on THIS page.
+            val pagePrompt = HospitalPaperSkillPrompts.buildDynamicUserContext(
+                mode = "PAPER_SCAN",
+                activeFloor = activeFloor,
+                allFloors = allFloors,
+                activeCharts = activeCharts,
+                focusRoomNumber = focusRoomNumber,
+                knownDoctors = knownDoctors,
+                doctorNote = doctorNote,
+                pageIndex = pageNum,
+                totalPages = jpegPages.size
+            )
 
-                $promptWithNote
-            """.trimIndent()
-
-            val pageOutcome = runFailoverChain(
+            val pageOutcome = runFailoverChainTracked(
                 chain = chain,
-                initialLog = "📄 قراءة الصفحة $pageNum من ${jpegPages.size} بدقة عالية (${kb} KB — صفحة واحدة لمنع خلط الأرقام)...",
+                initialLog = "📄 صفحة $pageNum/${jpegPages.size} • ${paperSkill.labelAr} • ${thinkingDepth.apiLevel} (${kb} KB)...",
                 onProgress = onProgress
-            ) { slot, emitStep, emitThinking, emitChars ->
+            ) { slot, emitStep, emitThinking, emitChars, emitActiveModel ->
                 val (raw, thinking, usedModel) = executeMultimodalSlot(
                     slot = slot,
-                    prompt = pagePrompt,
+                    systemInstruction = systemInstruction,
+                    userPrompt = pagePrompt,
                     jpegPages = listOf(pageBytes),
                     expectJson = true,
+                    thinkingDepth = thinkingDepth,
                     cachedGeminiModels = cachedGeminiModels,
                     onStep = emitStep,
                     onThinking = emitThinking,
-                    onChars = emitChars
+                    onChars = emitChars,
+                    onActiveModel = emitActiveModel
                 )
                 val parsed = geminiService.parseExtractionJson(raw, "PAPER_SCAN")
                 emitStep("✓ صفحة $pageNum/${jpegPages.size}: تم استخراج ${parsed.roomUpdates.size} غرفة")
@@ -255,7 +273,8 @@ class ClinicalAiRouter(
             )
         }
 
-        val voicePrompt = geminiService.buildClinicalExtractionPrompt(
+        val systemInstruction = HospitalPaperSkillPrompts.buildStaticSystemInstruction(mode = "VOICE_DICTATION")
+        val voiceContext = HospitalPaperSkillPrompts.buildDynamicUserContext(
             mode = "VOICE_DICTATION",
             activeFloor = activeFloor,
             allFloors = allFloors,
@@ -263,27 +282,31 @@ class ClinicalAiRouter(
             focusRoomNumber = focusRoomNumber,
             knownDoctors = knownDoctors
         )
+        val thinkingDepth = prefs.aiThinkingDepth
 
         var cachedWhisperTranscript: String? = null
 
-        return runFailoverChain(
+        return runFailoverChainTracked(
             chain = audioChain,
             initialLog = "🎙 تجهيز التسجيل الصوتي (${(audioBytes.size / 1024).coerceAtLeast(1)} KB)...",
             onProgress = onProgress
-        ) { slot, emitStep, emitThinking, emitChars ->
+        ) { slot, emitStep, emitThinking, emitChars, emitActiveModel ->
             when {
                 slot.provider == AiProvider.GEMINI -> {
                     val (raw, thinking, usedModel) = geminiService.streamMultimodalWithCascade(
                         apiKey = slot.cleanKey,
                         primaryModel = slot.effectiveModel,
-                        prompt = voicePrompt,
+                        prompt = voiceContext,
+                        systemInstruction = systemInstruction,
                         audioBytes = audioBytes,
                         audioMimeType = mimeType,
                         expectJson = true,
+                        thinkingDepth = thinkingDepth,
                         availableModels = cachedGeminiModels,
                         onStepLog = emitStep,
                         onThinkingDelta = emitThinking,
-                        onOutputChars = emitChars
+                        onOutputChars = emitChars,
+                        onActiveModel = emitActiveModel
                     )
                     emitStep("✓ استلام الرد — جاري تنظيم الأوامر الطبية...")
                     Triple(geminiService.parseExtractionJson(raw, "VOICE_DICTATION"), thinking, usedModel)
@@ -297,15 +320,17 @@ class ClinicalAiRouter(
                         emitStep("✓ تم تفريغ الصوت — جاري استخراج الغرف والأوامر الطبية...")
                         text
                     }
-                    val fullPrompt = "$voicePrompt\n\nTRANSCRIBED VOICE DICTATION:\n$transcript"
+                    val fullPrompt = "$voiceContext\n\nTRANSCRIBED VOICE DICTATION:\n$transcript"
                     val (raw, thinking, usedModel) = openAiService.streamChatCompletion(
                         slot = slot,
+                        systemPrompt = systemInstruction,
                         userPrompt = fullPrompt,
                         jpegPages = emptyList(),
                         expectJson = true,
                         onStepLog = emitStep,
                         onThinkingDelta = emitThinking,
-                        onOutputChars = emitChars
+                        onOutputChars = emitChars,
+                        onActiveModel = emitActiveModel
                     )
                     val parsed = geminiService.parseExtractionJson(raw, "VOICE_DICTATION")
                     val finalParsed = if (parsed.transcriptOrOcrSummary.isBlank()) {
@@ -337,30 +362,36 @@ class ClinicalAiRouter(
         if (rawText.isBlank()) {
             return Result.failure(IllegalArgumentException("اكتب أو الصق ملاحظات الحالة أولاً."))
         }
-        val prompt = geminiService.buildClinicalExtractionPrompt(
+        val systemInstruction = HospitalPaperSkillPrompts.buildStaticSystemInstruction(mode = "TEXT_NOTE")
+        val userPrompt = HospitalPaperSkillPrompts.buildDynamicUserContext(
             mode = "TEXT_NOTE",
             activeFloor = activeFloor,
             allFloors = allFloors,
             activeCharts = activeCharts,
             focusRoomNumber = focusRoomNumber,
-            knownDoctors = knownDoctors
-        ) + "\n\nCLINICAL INPUT TEXT:\n$rawText"
+            knownDoctors = knownDoctors,
+            rawText = rawText
+        )
+        val thinkingDepth = prefs.aiThinkingDepth
         val chain = buildProviderChain(prefs, preferredProviderOverride)
 
-        return runFailoverChain(
+        return runFailoverChainTracked(
             chain = chain,
             initialLog = "📝 تحليل النص السريري واستخراج الغرف والأوامر...",
             onProgress = onProgress
-        ) { slot, emitStep, emitThinking, emitChars ->
+        ) { slot, emitStep, emitThinking, emitChars, emitActiveModel ->
             val (raw, thinking, usedModel) = executeMultimodalSlot(
                 slot = slot,
-                prompt = prompt,
+                systemInstruction = systemInstruction,
+                userPrompt = userPrompt,
                 jpegPages = emptyList(),
                 expectJson = true,
+                thinkingDepth = thinkingDepth,
                 cachedGeminiModels = cachedGeminiModels,
                 onStep = emitStep,
                 onThinking = emitThinking,
-                onChars = emitChars
+                onChars = emitChars,
+                onActiveModel = emitActiveModel
             )
             Triple(geminiService.parseExtractionJson(raw, "TEXT_NOTE"), thinking, usedModel)
         }
@@ -378,20 +409,23 @@ class ClinicalAiRouter(
         }
         val prompt = geminiService.buildResidentsSchedulePrompt(defaultRole)
         val chain = buildProviderChain(prefs, null)
-        return runFailoverChain(
+        return runFailoverChainTracked(
             chain = chain,
             initialLog = "📋 قراءة جدول الأطباء النبطشيين (${jpegPages.size} صفحة)...",
             onProgress = onProgress
-        ) { slot, emitStep, emitThinking, emitChars ->
+        ) { slot, emitStep, emitThinking, emitChars, emitActiveModel ->
             val (raw, thinking, usedModel) = executeMultimodalSlot(
                 slot = slot,
-                prompt = prompt,
+                systemInstruction = null,
+                userPrompt = prompt,
                 jpegPages = jpegPages,
                 expectJson = true,
+                thinkingDepth = prefs.aiThinkingDepth,
                 cachedGeminiModels = cachedGeminiModels,
                 onStep = emitStep,
                 onThinking = emitThinking,
-                onChars = emitChars
+                onChars = emitChars,
+                onActiveModel = emitActiveModel
             )
             Triple(geminiService.parseScheduleJson(raw), thinking, usedModel)
         }
@@ -405,53 +439,64 @@ class ClinicalAiRouter(
     ): Result<AiRoutedOutcome<String>> {
         val prompt = geminiService.buildSbarPolishPrompt(rawSbar)
         val chain = buildProviderChain(prefs, null)
-        return runFailoverChain(
+        return runFailoverChainTracked(
             chain = chain,
             initialLog = "✨ تنسيق وتحسين تقرير التسليم SBAR...",
             onProgress = onProgress
-        ) { slot, emitStep, emitThinking, emitChars ->
+        ) { slot, emitStep, emitThinking, emitChars, emitActiveModel ->
             executeMultimodalSlot(
                 slot = slot,
-                prompt = prompt,
+                systemInstruction = null,
+                userPrompt = prompt,
                 jpegPages = emptyList(),
                 expectJson = false,
+                thinkingDepth = AiThinkingDepth.LOW,
                 cachedGeminiModels = cachedGeminiModels,
                 onStep = emitStep,
                 onThinking = emitThinking,
-                onChars = emitChars
+                onChars = emitChars,
+                onActiveModel = emitActiveModel
             )
         }
     }
 
     private suspend fun executeMultimodalSlot(
         slot: ProviderSlotConfig,
-        prompt: String,
+        systemInstruction: String?,
+        userPrompt: String,
         jpegPages: List<ByteArray>,
         expectJson: Boolean,
+        thinkingDepth: AiThinkingDepth,
         cachedGeminiModels: List<String>,
         onStep: (String) -> Unit,
         onThinking: (String) -> Unit,
-        onChars: (Int) -> Unit
+        onChars: (Int) -> Unit,
+        onActiveModel: (String) -> Unit
     ): Triple<String, String, String> = when (slot.provider) {
         AiProvider.GEMINI -> geminiService.streamMultimodalWithCascade(
             apiKey = slot.cleanKey,
             primaryModel = slot.effectiveModel,
-            prompt = prompt,
+            prompt = userPrompt,
+            systemInstruction = systemInstruction,
             jpegPages = jpegPages,
             expectJson = expectJson,
+            thinkingDepth = thinkingDepth,
             availableModels = cachedGeminiModels,
             onStepLog = onStep,
             onThinkingDelta = onThinking,
-            onOutputChars = onChars
+            onOutputChars = onChars,
+            onActiveModel = onActiveModel
         )
         else -> openAiService.streamChatCompletion(
             slot = slot,
-            userPrompt = prompt,
+            systemPrompt = systemInstruction,
+            userPrompt = userPrompt,
             jpegPages = jpegPages,
             expectJson = expectJson,
             onStepLog = onStep,
             onThinkingDelta = onThinking,
-            onOutputChars = onChars
+            onOutputChars = onChars,
+            onActiveModel = onActiveModel
         )
     }
 
@@ -470,10 +515,7 @@ class ClinicalAiRouter(
         return if (prefs.autoFailoverEnabled) ordered else listOf(ordered.first())
     }
 
-    /**
-     * Core deterministic failover loop (directly unit-testable).
-     * Walks configured providers in priority order, emitting real-time step logs & streaming thoughts.
-     */
+    /** Backward-compatible 4-arg failover loop (used by unit tests). */
     internal suspend fun <T> runFailoverChain(
         chain: List<ProviderSlotConfig>,
         initialLog: String,
@@ -483,6 +525,25 @@ class ClinicalAiRouter(
             emitStep: (String) -> Unit,
             emitThinking: (String) -> Unit,
             emitChars: (Int) -> Unit
+        ) -> Triple<T, String, String>
+    ): Result<AiRoutedOutcome<T>> = runFailoverChainTracked(chain, initialLog, onProgress) { slot, emitStep, emitThinking, emitChars, _ ->
+        block(slot, emitStep, emitThinking, emitChars)
+    }
+
+    /**
+     * Core deterministic failover loop with live active-model updates (so UI immediately reflects
+     * Gemini cascades like `gemini-4-helium` -> `gemini-helium` -> `gemini-4-hydrogen`).
+     */
+    internal suspend fun <T> runFailoverChainTracked(
+        chain: List<ProviderSlotConfig>,
+        initialLog: String,
+        onProgress: (AiStreamProgress) -> Unit,
+        block: suspend (
+            slot: ProviderSlotConfig,
+            emitStep: (String) -> Unit,
+            emitThinking: (String) -> Unit,
+            emitChars: (Int) -> Unit,
+            emitActiveModel: (String) -> Unit
         ) -> Triple<T, String, String>
     ): Result<AiRoutedOutcome<T>> {
         if (chain.isEmpty()) {
@@ -507,12 +568,12 @@ class ClinicalAiRouter(
         )
 
         for ((index, slot) in chain.withIndex()) {
-            val modelLabel = slot.effectiveModel
-            val connectMsg = "🔌 الاتصال بـ ${slot.provider.shortName} ($modelLabel)"
+            var activeModel = slot.effectiveModel
+            val connectMsg = "🔌 الاتصال بـ ${slot.provider.shortName} ($activeModel)"
             onProgress(
                 AiStreamProgress(
                     provider = slot.provider,
-                    model = modelLabel,
+                    model = activeModel,
                     statusLabel = connectMsg,
                     stepLogEntry = connectMsg
                 )
@@ -524,7 +585,7 @@ class ClinicalAiRouter(
                         onProgress(
                             AiStreamProgress(
                                 provider = slot.provider,
-                                model = modelLabel,
+                                model = activeModel,
                                 statusLabel = step,
                                 stepLogEntry = step
                             )
@@ -534,8 +595,8 @@ class ClinicalAiRouter(
                         onProgress(
                             AiStreamProgress(
                                 provider = slot.provider,
-                                model = modelLabel,
-                                statusLabel = "🧠 ${slot.provider.shortName} يفكّر الآن...",
+                                model = activeModel,
+                                statusLabel = "🧠 ${slot.provider.shortName} ($activeModel) يفكّر الآن...",
                                 thinkingDelta = delta
                             )
                         )
@@ -544,11 +605,23 @@ class ClinicalAiRouter(
                         onProgress(
                             AiStreamProgress(
                                 provider = slot.provider,
-                                model = modelLabel,
+                                model = activeModel,
                                 statusLabel = "✍️ استلام النتيجة من ${slot.provider.shortName} ($chars حرف)",
                                 outputChars = chars
                             )
                         )
+                    },
+                    { switchedModel ->
+                        if (switchedModel.isNotBlank() && switchedModel != activeModel) {
+                            activeModel = switchedModel
+                            onProgress(
+                                AiStreamProgress(
+                                    provider = slot.provider,
+                                    model = activeModel,
+                                    statusLabel = "⚡ الاتصال بـ ${slot.provider.shortName} ($activeModel)..."
+                                )
+                            )
+                        }
                     }
                 )
                 val sec = ((System.currentTimeMillis() - startAllMs) / 1000.0).coerceAtLeast(0.1)
@@ -576,7 +649,7 @@ class ClinicalAiRouter(
                 val shortReason = summarizeFailure(e)
                 val rawTech = "${e.javaClass.simpleName}: ${e.message.orEmpty().take(500)}"
                 errors.add("${slot.provider.shortName}: $shortReason")
-                rawDiagnostics.add("[${slot.provider.shortName} | model=${slot.effectiveModel}]\n$rawTech")
+                rawDiagnostics.add("[${slot.provider.shortName} | model=$activeModel]\n$rawTech")
                 val nextSlot = chain.getOrNull(index + 1)
                 if (nextSlot != null) {
                     val switchMsg = "⚠ تعذر ${slot.provider.shortName} ($shortReason) ← تحويل تلقائي إلى ${nextSlot.provider.shortName}"
@@ -593,7 +666,7 @@ class ClinicalAiRouter(
                     onProgress(
                         AiStreamProgress(
                             provider = slot.provider,
-                            model = modelLabel,
+                            model = activeModel,
                             statusLabel = failMsg,
                             stepLogEntry = failMsg
                         )

@@ -270,6 +270,17 @@ fun AiAssistantScreen(
                     )
                 } else {
 
+                // Compact Gemini 4 Thinking Depth Control (LOW / MEDIUM / HIGH) so Helium & Hydrogen stay fast without stalling!
+                if (prefs.hasAiConfigured && prefs.effectiveActiveProvider == com.andalushospital.warddoctor.ai.AiProvider.GEMINI) {
+                    com.andalushospital.warddoctor.ui.components.AiThinkingDepthBar(
+                        selectedDepth = prefs.aiThinkingDepth,
+                        onSelectDepth = { depth ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.setAiThinkingDepth(depth)
+                        }
+                    )
+                }
+
                 // Live Expandable Model Thinking & Step Trace Card (always visible while running or after a trace/error!)
                 ModelThinkingExpandableCard(
                     aiState = aiState,
@@ -436,6 +447,12 @@ fun AiAssistantScreen(
 
                     1 -> {
                         // ==================== HANDWRITTEN PAPER HANDOVER / ORDER SCANNER ====================
+                        val ar = com.andalushospital.warddoctor.ui.i18n.L10n.isArabic
+                        var selectedPaperSkillId by rememberSaveable {
+                            mutableStateOf(com.andalushospital.warddoctor.ai.HospitalPaperSkill.AUTO_DETECT.id)
+                        }
+                        val selectedPaperSkill = com.andalushospital.warddoctor.ai.HospitalPaperSkill.fromId(selectedPaperSkillId)
+
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                             shape = RoundedCornerShape(20.dp),
@@ -451,10 +468,55 @@ fun AiAssistantScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    "Snap 1 or multiple pages of the previous doctor's handover sheet, surgeon Post-Op orders, or messy handwritten notes. AI reads every detail and flags any unclear handwriting for your confirmation.",
+                                    if (ar) "اختر نوع الورقة (أو اتركه كشف تلقائي) — مهارات مستشفى الأندلس المدمجة تمنع الخلط بين الاستشاري والنائب والطبيب المُسلِّم."
+                                    else "Pick a Paper Skill (or leave Auto-Detect) — built-in Al-Andalus form rules prevent mixing up Consultant, Resident & Shift Handover doctors.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+
+                                // 1-Tap Al-Andalus Hospital Paper Skill Selector Chips
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = if (ar) "مهارة قراءة الورقة (Paper Skill):" else "Hospital Paper Skill:",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    androidx.compose.foundation.lazy.LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        items(com.andalushospital.warddoctor.ai.HospitalPaperSkill.entries.size) { idx ->
+                                            val skill = com.andalushospital.warddoctor.ai.HospitalPaperSkill.entries[idx]
+                                            FilterChip(
+                                                selected = selectedPaperSkill == skill,
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    selectedPaperSkillId = skill.id
+                                                },
+                                                label = {
+                                                    Text(
+                                                        text = if (ar) skill.labelAr else skill.labelEn,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = if (selectedPaperSkill == skill) FontWeight.Bold else FontWeight.Medium
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "🎯 ${if (ar) selectedPaperSkill.shortHintAr else selectedPaperSkill.shortHintEn}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                        )
+                                    }
+                                }
 
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                     FilledTonalButton(
@@ -464,7 +526,7 @@ fun AiAssistantScreen(
                                                 pendingCameraUriStr = uri.toString()
                                                 cameraLauncher.launch(uri)
                                             }.onFailure { err ->
-                                                voiceError = if (com.andalushospital.warddoctor.ui.i18n.L10n.isArabic)
+                                                voiceError = if (ar)
                                                     "تعذر فتح الكاميرا — جرب الاختيار من المعرض (${err.localizedMessage ?: "Camera"})"
                                                 else "Could not open camera — try Gallery (${err.localizedMessage ?: "Camera"})"
                                             }
@@ -488,7 +550,6 @@ fun AiAssistantScreen(
                                 }
 
                                 // Optional context note for the AI (e.g. "ورقة دخول غرفة 615" or leave empty)
-                                val ar = com.andalushospital.warddoctor.ui.i18n.L10n.isArabic
                                 OutlinedTextField(
                                     value = paperNote,
                                     onValueChange = { paperNote = it },
@@ -500,36 +561,14 @@ fun AiAssistantScreen(
                                     },
                                     placeholder = {
                                         Text(
-                                            if (ar) "مثال: ورقة دخول غرفة 615 / تحاليل د. خالد / أوامر بعد العملية..."
-                                            else "e.g. Room 615 admission / Dr. Khaled labs / Post-Op orders..."
+                                            if (ar) "مثال: غرفة 615 / حالة أ.د هاني الصادق / أوامر بعد العملية..."
+                                            else "e.g. Room 615 / Dr. Hany case / Post-Op orders..."
                                         )
                                     },
                                     minLines = 1,
                                     maxLines = 3,
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    val formHints = if (ar) {
-                                        listOf("ورقة تسليم SBAR", "تعليمات الطبيب", "ورقة دخول", "تحاليل / أشعة", "طلب دم / تذكرة مخدر")
-                                    } else {
-                                        listOf("SBAR Handover", "Doctor's Orders", "Admission Sheet", "Labs / Radiology", "Blood / Narcotic")
-                                    }
-                                    formHints.forEach { hint ->
-                                        FilterChip(
-                                            selected = paperNote.contains(hint, ignoreCase = true),
-                                            onClick = {
-                                                paperNote = if (paperNote.isBlank()) hint
-                                                else if (paperNote.contains(hint, ignoreCase = true)) {
-                                                    paperNote.replace(hint, "").trim(' ', '•', '-')
-                                                } else "$paperNote • $hint"
-                                            },
-                                            label = { Text(hint, style = MaterialTheme.typography.labelSmall) }
-                                        )
-                                    }
-                                }
 
                                 if (scannedUris.isNotEmpty()) {
                                     Text(
@@ -561,7 +600,8 @@ fun AiAssistantScreen(
                                             viewModel.scanHandwrittenSheetUris(
                                                 uris = scannedUris.toList(),
                                                 focusRoomNumber = focusRoomNumber,
-                                                doctorNote = paperNote.trim()
+                                                doctorNote = paperNote.trim(),
+                                                paperSkill = selectedPaperSkill
                                             )
                                         },
                                         modifier = Modifier.fillMaxWidth()

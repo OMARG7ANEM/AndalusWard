@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.andalushospital.warddoctor.ai.AiProvider
+import com.andalushospital.warddoctor.ai.AiThinkingDepth
 import com.andalushospital.warddoctor.ai.ProviderSlotConfig
 import com.andalushospital.warddoctor.data.model.ColorPalettePref
 import com.andalushospital.warddoctor.data.model.HospitalTopology
@@ -36,6 +37,7 @@ data class WardSessionPrefs(
     val colorPalette: ColorPalettePref = ColorPalettePref.DYNAMIC,
     val activeAiProvider: AiProvider = AiProvider.GROQ,
     val autoFailoverEnabled: Boolean = true,
+    val aiThinkingDepth: AiThinkingDepth = AiThinkingDepth.MEDIUM,
     val geminiApiKey: String = "",
     val geminiModel: String = DEFAULT_GEMINI_MODEL,
     val groqApiKey: String = "",
@@ -92,7 +94,7 @@ data class WardSessionPrefs(
 
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
-        const val HELIUM_GEMINI_MODEL = "gemini-4-helium"
+        const val HELIUM_GEMINI_MODEL = "gemini-helium"
         const val PRO_GEMINI_MODEL = "gemini-pro-latest"
         const val LITE_GEMINI_MODEL = "gemini-flash-lite-latest"
 
@@ -114,6 +116,7 @@ class WardPreferences(private val context: Context) {
         val COLOR_PALETTE = stringPreferencesKey("color_palette")
         val ACTIVE_AI_PROVIDER = stringPreferencesKey("active_ai_provider")
         val AUTO_FAILOVER_ENABLED = booleanPreferencesKey("ai_auto_failover")
+        val AI_THINKING_DEPTH = stringPreferencesKey("ai_thinking_depth")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
         val GROQ_API_KEY = stringPreferencesKey("groq_api_key")
@@ -178,6 +181,7 @@ class WardPreferences(private val context: Context) {
             }.getOrDefault(ColorPalettePref.DYNAMIC),
             activeAiProvider = resolvedProvider,
             autoFailoverEnabled = p[Keys.AUTO_FAILOVER_ENABLED] ?: true,
+            aiThinkingDepth = AiThinkingDepth.fromId(p[Keys.AI_THINKING_DEPTH]),
             geminiApiKey = geminiKey,
             geminiModel = resolvedGeminiModel,
             groqApiKey = groqKey,
@@ -260,6 +264,10 @@ class WardPreferences(private val context: Context) {
 
     suspend fun setAutoFailoverEnabled(enabled: Boolean) {
         context.wardDataStore.edit { p -> p[Keys.AUTO_FAILOVER_ENABLED] = enabled }
+    }
+
+    suspend fun setAiThinkingDepth(depth: AiThinkingDepth) {
+        context.wardDataStore.edit { p -> p[Keys.AI_THINKING_DEPTH] = depth.id }
     }
 
     suspend fun setProviderConfig(

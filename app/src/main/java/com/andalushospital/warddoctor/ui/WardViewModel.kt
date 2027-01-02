@@ -291,6 +291,17 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setAiThinkingDepth(depth: com.andalushospital.warddoctor.ai.AiThinkingDepth) {
+        viewModelScope.launch {
+            preferences.setAiThinkingDepth(depth)
+            val ar = sessionPrefs.value.appLanguage != "en"
+            showMessage(
+                if (ar) "عمق تفكير Gemini الآن: ${depth.labelAr}"
+                else "Gemini thinking depth: ${depth.labelEn}"
+            )
+        }
+    }
+
     fun saveGeminiConfig(apiKey: String, model: String) {
         saveProviderConfig(AiProvider.GEMINI, apiKey, model, makeActive = true)
     }
@@ -673,7 +684,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         val combined = buildString {
-            appendLine("=== Andalus Ward v1.3.0 AI Diagnostic ===")
+            appendLine("=== Andalus Ward v1.5.0 AI Diagnostic ===")
             appendLine("Provider: ${provider.shortName} | Model: $model")
             appendLine("Steps:")
             steps.forEach { appendLine("  - $it") }
@@ -712,10 +723,11 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         uris: List<Uri>,
         focusRoomNumber: Int? = null,
         doctorNote: String = "",
+        paperSkill: com.andalushospital.warddoctor.ai.HospitalPaperSkill = com.andalushospital.warddoctor.ai.HospitalPaperSkill.AUTO_DETECT,
         preferredProviderOverride: AiProvider? = null
     ) {
         lastAiRetryRunner = { overrideProv ->
-            scanHandwrittenSheetUris(uris, focusRoomNumber, doctorNote, overrideProv)
+            scanHandwrittenSheetUris(uris, focusRoomNumber, doctorNote, paperSkill, overrideProv)
         }
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
@@ -727,9 +739,11 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                     isTestingConnection = false,
                     activeProvider = startProv,
                     activeModelLabel = prefs.slotFor(startProv).effectiveModel,
+                    lastUsedProvider = null,
+                    lastUsedModel = "",
                     loadingLabel = "جاري تجهيز ${uris.size} صفحة للقراءة الطبية...",
                     thinkingText = "",
-                    stepLog = listOf("📷 تحضير ${uris.size} صورة بوضوح عالٍ (2048px)"),
+                    stepLog = listOf("📷 تحضير ${uris.size} صورة بوضوح عالٍ (1600px — ${paperSkill.labelAr})"),
                     outputChars = 0,
                     lastDurationSec = null,
                     canRetryLastRequest = true,
@@ -761,6 +775,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                 activeCharts = activeFloorCharts.value,
                 focusRoomNumber = focusRoomNumber,
                 doctorNote = doctorNote,
+                paperSkill = paperSkill,
                 knownDoctors = doctors.value,
                 cachedGeminiModels = _aiState.value.availableModels,
                 preferredProviderOverride = preferredProviderOverride,
@@ -813,6 +828,8 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                     isTestingConnection = false,
                     activeProvider = startProv,
                     activeModelLabel = prefs.slotFor(startProv).effectiveModel,
+                    lastUsedProvider = null,
+                    lastUsedModel = "",
                     loadingLabel = "جاري تفريغ الصوت المصري واستخراج الأوامر الطبية...",
                     thinkingText = "",
                     stepLog = emptyList(),
@@ -885,6 +902,8 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                     isTestingConnection = false,
                     activeProvider = startProv,
                     activeModelLabel = prefs.slotFor(startProv).effectiveModel,
+                    lastUsedProvider = null,
+                    lastUsedModel = "",
                     loadingLabel = "جاري تحليل الملاحظات وتنظيمها على الغرف...",
                     thinkingText = "",
                     stepLog = emptyList(),

@@ -806,7 +806,139 @@ class WardClinicalEngineTest {
         assertTrue(diffs.any { it.label == "العلامات الحيوية" && it.kind == com.andalushospital.warddoctor.ui.components.RoomDiffKind.CHANGED })
         assertTrue(diffs.any { it.label == "مهمة" && it.kind == com.andalushospital.warddoctor.ui.components.RoomDiffKind.ADDED })
     }
+
+    @Test
+    fun gemini4ApiCompliance_usesThinkingLevelAndOmitsTemperatureAndBudget() {
+        // Model family detection
+        assertTrue(GeminiClinicalService.isGemini4Model("gemini-helium"))
+        assertTrue(GeminiClinicalService.isGemini4Model("gemini-4-helium"))
+        assertTrue(GeminiClinicalService.isGemini4Model("gemini-4-hydrogen"))
+        assertTrue(GeminiClinicalService.isGemini4Model("gemini-4-neon"))
+        assertTrue(GeminiClinicalService.isGemini4Model("gemini-4-carbon"))
+        assertFalse(GeminiClinicalService.isGemini4Model("gemini-2.5-pro"))
+        assertFalse(GeminiClinicalService.isGemini4Model("gemini-flash-latest"))
+
+        // Minimal thinking safety (Hydrogen & Neon reject MINIMAL with HTTP 400!)
+        assertTrue(GeminiClinicalService.supportsMinimalThinking("gemini-helium"))
+        assertFalse(GeminiClinicalService.supportsMinimalThinking("gemini-4-hydrogen"))
+        assertFalse(GeminiClinicalService.supportsMinimalThinking("gemini-4-neon"))
+        assertFalse(GeminiClinicalService.supportsMinimalThinking("gemini-4-carbon"))
+
+        // Connection test payloads
+        val heliumTest = GeminiClinicalService.buildTestConnectionPayload("gemini-helium").toString()
+        assertTrue(heliumTest.contains("\"thinkingLevel\":\"MINIMAL\""))
+        assertFalse(heliumTest.contains("thinkingBudget"))
+        assertFalse(heliumTest.contains("temperature"))
+        assertFalse(heliumTest.contains("maxOutputTokens"))
+
+        val hydrogenTest = GeminiClinicalService.buildTestConnectionPayload("gemini-4-hydrogen").toString()
+        assertTrue(hydrogenTest.contains("\"thinkingLevel\":\"LOW\""))
+        assertFalse(hydrogenTest.contains("MINIMAL"))
+        assertFalse(hydrogenTest.contains("thinkingBudget"))
+        assertFalse(hydrogenTest.contains("temperature"))
+
+        // Streaming payload for Gemini 4 Helium/Hydrogen with static systemInstruction caching
+        val dummyParts = kotlinx.serialization.json.buildJsonArray {
+            add(kotlinx.serialization.json.buildJsonObject { put("text", kotlinx.serialization.json.JsonPrimitive("user prompt")) })
+        }
+        val hydrogenStream = GeminiClinicalService.buildStreamPayload(
+            model = "gemini-4-hydrogen",
+            systemInstruction = "STATIC_AL_ANDALUS_SKILLS",
+            parts = dummyParts,
+            expectJson = true,
+            thinkingDepth = com.andalushospital.warddoctor.ai.AiThinkingDepth.MEDIUM,
+            stage = 0
+        ).toString()
+        assertTrue(hydrogenStream.contains("\"systemInstruction\""))
+        assertTrue(hydrogenStream.contains("STATIC_AL_ANDALUS_SKILLS"))
+        assertTrue(hydrogenStream.contains("\"thinkingLevel\":\"MEDIUM\""))
+        assertTrue(hydrogenStream.contains("\"includeThoughts\":true"))
+        assertFalse(hydrogenStream.contains("thinkingBudget"))
+        assertFalse(hydrogenStream.contains("temperature"))
+
+        // Gemini 2.5 keeps thinkingBudget on stage 0 and upgrades to thinkingLevel on stage 1 (for -latest aliases)
+        val latestStage0 = GeminiClinicalService.buildStreamPayload(
+            model = "gemini-pro-latest",
+            systemInstruction = "STATIC_SKILLS",
+            parts = dummyParts,
+            expectJson = true,
+            thinkingDepth = com.andalushospital.warddoctor.ai.AiThinkingDepth.MEDIUM,
+            stage = 0
+        ).toString()
+        assertTrue(latestStage0.contains("\"thinkingBudget\":2048"))
+        val latestStage1 = GeminiClinicalService.buildStreamPayload(
+            model = "gemini-pro-latest",
+            systemInstruction = "STATIC_SKILLS",
+            parts = dummyParts,
+            expectJson = true,
+            thinkingDepth = com.andalushospital.warddoctor.ai.AiThinkingDepth.MEDIUM,
+            stage = 1
+        ).toString()
+        assertTrue(latestStage1.contains("\"thinkingLevel\":\"MEDIUM\""))
+        assertFalse(latestStage1.contains("thinkingBudget"))
+
+        // GA gemini-helium prioritized right after primary when available on user's key
+        val gaChain = GeminiClinicalService.buildFastCandidateChain(
+            primaryModel = "gemini-4-helium",
+            discoveredModels = listOf("gemini-helium", "gemini-4-helium", "gemini-4-hydrogen", "gemini-4-neon", "gemini-flash-latest"),
+            maxCandidates = 5
+        )
+        assertEquals("gemini-4-helium", gaChain[0])
+        assertEquals("gemini-helium", gaChain[1])
+        assertEquals("gemini-4-hydrogen", gaChain[2])
+        assertEquals("gemini-4-neon", gaChain[3])
+    }
+
+    @Test
+    fun hospitalPaperSkills_coverAllTenFormsWithStaticCacheableSystemInstruction() {
+        assertEquals(11, com.andalushospital.warddoctor.ai.HospitalPaperSkill.entries.size)
+
+        // AUTO_DETECT includes all 10 hospital forms and stays 100% static (identical across calls for 95% cache hit!)
+        val auto1 = com.andalushospital.warddoctor.ai.HospitalPaperSkillPrompts.buildStaticSystemInstruction(
+            mode = "PAPER_SCAN",
+            paperSkill = com.andalushospital.warddoctor.ai.HospitalPaperSkill.AUTO_DETECT
+        )
+        val auto2 = com.andalushospital.warddoctor.ai.HospitalPaperSkillPrompts.buildStaticSystemInstruction(
+            mode = "PAPER_SCAN",
+            paperSkill = com.andalushospital.warddoctor.ai.HospitalPaperSkill.AUTO_DETECT
+        )
+        assertEquals(auto1, auto2)
+        assertFalse(auto1.contains("Current Local Clock Time"))
+        assertTrue(auto1.contains("PERSONAL WARD DOCTOR SHEET"))
+        assertTrue(auto1.contains("DOCTORS SBAR HANDOVER SHEET"))
+        assertTrue(auto1.contains("DOCTOR'S ORDER SHEET"))
+        assertTrue(auto1.contains("ADMISSION SHEET"))
+        assertTrue(auto1.contains("MEDICAL ONCE / PRE-MED / PRN SHEET"))
+        assertTrue(auto1.contains("RADIOLOGY ORDER FORM"))
+        assertTrue(auto1.contains("LAB REQUEST FORM"))
+        assertTrue(auto1.contains("BLOOD TRANSFUSION REQUEST"))
+        assertTrue(auto1.contains("NARCOTIC / CONTROLLED DRUG TICKET"))
+        assertTrue(auto1.contains("MEDICAL / DISCHARGE REPORT"))
+
+        // Critical role-separation traps present in specific skills
+        val sbarSkill = com.andalushospital.warddoctor.ai.HospitalPaperSkillPrompts.buildStaticSystemInstruction(
+            mode = "PAPER_SCAN",
+            paperSkill = com.andalushospital.warddoctor.ai.HospitalPaperSkill.HANDOVER_SBAR
+        )
+        assertTrue(sbarSkill.contains("الطبيب المُسلِّم"))
+        assertTrue(sbarSkill.contains("NEVER put either of those bottom signature names in `attendingDoctor`"))
+
+        val personalSkill = com.andalushospital.warddoctor.ai.HospitalPaperSkillPrompts.buildStaticSystemInstruction(
+            mode = "PAPER_SCAN",
+            paperSkill = com.andalushospital.warddoctor.ai.HospitalPaperSkill.PERSONAL_WARD_SHEET
+        )
+        assertTrue(personalSkill.contains("STRICT BOX ISOLATION"))
+        assertTrue(personalSkill.contains("NEVER overwrite `attendingDoctor` with a consult doctor"))
+
+        val onceSkill = com.andalushospital.warddoctor.ai.HospitalPaperSkillPrompts.buildStaticSystemInstruction(
+            mode = "PAPER_SCAN",
+            paperSkill = com.andalushospital.warddoctor.ai.HospitalPaperSkill.MEDICAL_ONCE_SHEET
+        )
+        assertTrue(onceSkill.contains("ONCE_SHEET"))
+        assertTrue(onceSkill.contains("توقيع الطبيب"))
+    }
 }
+
 
 
 

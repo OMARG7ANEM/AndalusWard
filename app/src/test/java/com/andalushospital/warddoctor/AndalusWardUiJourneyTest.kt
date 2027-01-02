@@ -203,6 +203,8 @@ class AndalusWardUiJourneyTest {
         captureScreen("ar_10_handover_dark")
         composeRule.onNode(hasText("تصوير\nورق التسليم", substring = false)).performClick()
         composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("مهارة قراءة الورقة", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("كشف تلقائي", substring = true).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeRule.onAllNodesWithText("تصوير صفحة").fetchSemanticsNodes().isNotEmpty())
         captureScreen("ar_12_ai_paper_scan_dark")
 
@@ -348,6 +350,13 @@ class AndalusWardUiJourneyTest {
         assertTrue(composeRule.onAllNodesWithText("App Language • لغة التطبيق", substring = true).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeRule.onAllNodesWithText("Groq", substring = true).fetchSemanticsNodes().isNotEmpty())
         captureScreen("ar_11_settings_dark")
+
+        // Tap Gemini tab in Settings -> verify Gemini Helium GA + Gemini 4 Thinking Depth controls
+        composeRule.onNode(hasText("Gemini مجاني", substring = true)).performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("Gemini Helium GA", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("عمق تفكير Gemini 4", substring = true).fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_11b_settings_gemini_dark")
 
         // 8. Back to Floor Board -> On-Call Team Sheet (Arabic)
         composeRule.onNodeWithContentDescription("Back").performClick()

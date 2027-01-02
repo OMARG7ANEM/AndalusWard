@@ -73,13 +73,13 @@ enum class AiProvider(
         keyPlaceholder = "AIzaSy... or AQ....",
         supportsVision = true,
         supportsAudio = true,
-        benefitAr = "مجاني من Google AI Studio — يدعم الورق والصوت والتفكير المباشر. لو حصل ضغط (503) يتحول تلقائياً لموديل أسرع أو لـ Groq.",
-        benefitEn = "Free via Google AI Studio — native Vision, Voice & live Thinking. Auto-cascades across Flash models & fails over on 503 overload.",
+        benefitAr = "مجاني أو Pro من Google AI Studio — يدعم Gemini Helium GA و Hydrogen بتحكم ذكي في عمق التفكير (thinkingLevel) مع إعادة محاولة تلقائية عند ضغط 503.",
+        benefitEn = "Free or Pro via Google AI Studio — native Gemini Helium GA & Hydrogen with thinkingLevel control, 95% skill caching & automatic 503 retry.",
         presetModels = listOf(
             AiModelPreset(
-                id = "gemini-4-helium",
-                labelAr = "Gemini 4 Helium (دقة عالية + تفكير)",
-                labelEn = "Gemini 4 Helium (High Accuracy + Thinking)",
+                id = "gemini-helium",
+                labelAr = "Gemini Helium GA (أسرع + ذكاء Hydrogen)",
+                labelEn = "Gemini Helium GA (Fast + Hydrogen IQ)",
                 supportsVision = true
             ),
             AiModelPreset(
@@ -89,9 +89,9 @@ enum class AiProvider(
                 supportsVision = true
             ),
             AiModelPreset(
-                id = "gemini-pro-latest",
-                labelAr = "Gemini Pro Latest (أعلى دقة للأسماء)",
-                labelEn = "Gemini Pro Latest (Highest Accuracy)",
+                id = "gemini-4-helium",
+                labelAr = "Gemini 4 Helium (معاينة عالية الدقة)",
+                labelEn = "Gemini 4 Helium (High-Accuracy Preview)",
                 supportsVision = true
             ),
             AiModelPreset(

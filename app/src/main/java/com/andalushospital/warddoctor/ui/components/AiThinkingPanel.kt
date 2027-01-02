@@ -256,6 +256,75 @@ fun ActiveAiProviderBar(
 }
 
 /**
+ * Compact 3-pill selector for Gemini 4 / Gemini 3 `thinkingLevel` (`LOW` / `MEDIUM` / `HIGH`).
+ * Prevents Helium & Hydrogen from stalling at default `HIGH` reasoning while keeping clinical OCR crisp.
+ */
+@Composable
+fun AiThinkingDepthBar(
+    selectedDepth: com.andalushospital.warddoctor.ai.AiThinkingDepth,
+    onSelectDepth: (com.andalushospital.warddoctor.ai.AiThinkingDepth) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ar = L10n.isArabic
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    Icons.Default.Psychology,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = if (ar) "عمق تفكير Gemini 4 (Helium / Hydrogen):" else "Gemini 4 Thinking Depth:",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                com.andalushospital.warddoctor.ai.AiThinkingDepth.entries.forEach { depth ->
+                    val isSel = selectedDepth == depth
+                    FilterChip(
+                        selected = isSel,
+                        onClick = { onSelectDepth(depth) },
+                        label = {
+                            Text(
+                                text = if (ar) depth.labelAr else depth.labelEn,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            Text(
+                text = if (ar) selectedDepth.hintAr else selectedDepth.hintEn,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/**
  * Expandable Live Model Thinking & Step Execution Panel:
  * Lets the doctor watch the AI think in real time (Gemini thought tokens, Groq/OpenRouter reasoning,
  * Whisper transcripts, and automatic failover switches) so it's NEVER a silent black box!
@@ -438,7 +507,10 @@ fun ModelThinkingExpandableCard(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val modelDisplay = (aiState.lastUsedModel.ifBlank { aiState.activeModelLabel }).substringAfterLast('/')
+                        val modelDisplay = (
+                            if (aiState.isLoading) aiState.activeModelLabel
+                            else aiState.lastUsedModel.ifBlank { aiState.activeModelLabel }
+                        ).substringAfterLast('/')
                         Text(
                             text = "🤖 $modelDisplay",
                             style = MaterialTheme.typography.labelSmall,

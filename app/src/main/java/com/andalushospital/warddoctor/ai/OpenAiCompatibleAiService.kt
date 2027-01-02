@@ -349,11 +349,13 @@ class OpenAiCompatibleAiService {
     suspend fun streamChatCompletion(
         slot: ProviderSlotConfig,
         userPrompt: String,
+        systemPrompt: String? = null,
         jpegPages: List<ByteArray> = emptyList(),
         expectJson: Boolean = true,
         onStepLog: ((String) -> Unit)? = null,
         onThinkingDelta: ((String) -> Unit)? = null,
-        onOutputChars: ((Int) -> Unit)? = null
+        onOutputChars: ((Int) -> Unit)? = null,
+        onActiveModel: ((String) -> Unit)? = null
     ): Triple<String, String, String> = withContext(Dispatchers.IO) {
         val isVision = jpegPages.isNotEmpty()
         val initialModel = if (isVision) slot.modelForVision() else slot.effectiveModel
@@ -366,6 +368,7 @@ class OpenAiCompatibleAiService {
 
         for ((idx, candidateModel) in candidates.withIndex()) {
             coroutineContext.ensureActive()
+            onActiveModel?.invoke(candidateModel)
             if (idx > 0) {
                 onStepLog?.invoke("⚡ تجربة موديل بديل على ${slot.provider.shortName}: $candidateModel...")
             }
@@ -373,6 +376,7 @@ class OpenAiCompatibleAiService {
                 val (content, thinking) = executeSingleStreamWithRetry(
                     slot = slot,
                     model = candidateModel,
+                    systemPrompt = systemPrompt,
                     userPrompt = userPrompt,
                     jpegPages = jpegPages,
                     expectJson = expectJson,
@@ -405,6 +409,7 @@ class OpenAiCompatibleAiService {
     private suspend fun executeSingleStreamWithRetry(
         slot: ProviderSlotConfig,
         model: String,
+        systemPrompt: String?,
         userPrompt: String,
         jpegPages: List<ByteArray>,
         expectJson: Boolean,
@@ -417,6 +422,7 @@ class OpenAiCompatibleAiService {
                 return executeSingleStream(
                     slot = slot,
                     model = model,
+                    systemPrompt = systemPrompt,
                     userPrompt = userPrompt,
                     jpegPages = jpegPages,
                     useJsonResponseFormat = expectJson && jpegPages.isEmpty() && slot.provider != AiProvider.OPENROUTER,
@@ -437,6 +443,7 @@ class OpenAiCompatibleAiService {
                     return executeSingleStream(
                         slot = slot,
                         model = model,
+                        systemPrompt = systemPrompt,
                         userPrompt = userPrompt,
                         jpegPages = jpegPages,
                         useJsonResponseFormat = false,
@@ -453,6 +460,7 @@ class OpenAiCompatibleAiService {
     private suspend fun executeSingleStream(
         slot: ProviderSlotConfig,
         model: String,
+        systemPrompt: String?,
         userPrompt: String,
         jpegPages: List<ByteArray>,
         useJsonResponseFormat: Boolean,
@@ -470,6 +478,12 @@ class OpenAiCompatibleAiService {
                 put("include_reasoning", true)
             }
             put("messages", buildJsonArray {
+                if (!systemPrompt.isNullOrBlank()) {
+                    add(buildJsonObject {
+                        put("role", "system")
+                        put("content", systemPrompt)
+                    })
+                }
                 add(buildJsonObject {
                     put("role", "user")
                     if (jpegPages.isEmpty()) {
