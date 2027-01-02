@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -56,6 +57,7 @@ import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Badge
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Warning
@@ -103,8 +105,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.andalushospital.warddoctor.data.entity.ClinicalEventEntity
 import com.andalushospital.warddoctor.data.entity.ClinicalOrderEntity
+import com.andalushospital.warddoctor.data.entity.DoctorEntity
 import com.andalushospital.warddoctor.data.entity.MedicationEntity
+import com.andalushospital.warddoctor.data.entity.VitalSignEntity
 import com.andalushospital.warddoctor.data.entity.WardTaskEntity
 import com.andalushospital.warddoctor.data.model.AcuityLevel
 import com.andalushospital.warddoctor.data.model.CareStatus
@@ -122,7 +127,11 @@ import com.andalushospital.warddoctor.domain.ObstetricCalculator
 import com.andalushospital.warddoctor.domain.SbarHandoverGenerator
 import com.andalushospital.warddoctor.domain.TimelineCategory
 import com.andalushospital.warddoctor.ui.WardViewModel
+import com.andalushospital.warddoctor.ui.components.ClinicalDoctorSelectField
+import com.andalushospital.warddoctor.ui.components.ClinicalIntSliderField
 import com.andalushospital.warddoctor.ui.components.ClinicalPill
+import com.andalushospital.warddoctor.ui.components.ClinicalSelectDropdown
+import com.andalushospital.warddoctor.ui.components.ClinicalSpecialtySelectField
 import com.andalushospital.warddoctor.ui.components.ClinicalTimeInputRow
 import com.andalushospital.warddoctor.ui.components.ExpressiveConnectedToggleRow
 import com.andalushospital.warddoctor.ui.components.ExpressivePillTab
@@ -151,24 +160,34 @@ fun PatientChartScreen(
     val prefs by viewModel.sessionPrefs.collectAsState()
     val chart by remember(patientId) { viewModel.observePatientChart(patientId) }.collectAsState(initial = null)
     val activeFloor by viewModel.activeFloor.collectAsState()
+    val activeFloorCharts by viewModel.activeFloorCharts.collectAsState()
     val floors by viewModel.floors.collectAsState()
     val doctors by viewModel.doctors.collectAsState()
+    val savedConsultantSchedule by viewModel.savedConsultantSchedule.collectAsState()
     val customOptions by viewModel.customOptions.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0=To-Do, 1=Meds & Orders, 2=Vitals & Log, 3=Chart / OR
-    var medsOrdersSubTab by remember { mutableIntStateOf(0) } // 0=Meds, 1=Orders
+    var medsOrdersSubTab by remember { mutableIntStateOf(0) } // 0=Drug, 1=Once, 2=Orders
     var vitalsLogSubTab by remember { mutableIntStateOf(0) } // 0=Vitals, 1=Timeline
     var showMoreMenu by remember { mutableStateOf(false) }
     var showDischargeConfirm by remember { mutableStateOf(false) }
     var showTransferDialog by remember { mutableStateOf(false) }
+    var showEditPatientDialog by remember { mutableStateOf(false) }
+    var showConsultWhatsAppSheet by remember { mutableStateOf(false) }
+    var consultSheetInitialSpec by remember { mutableStateOf("باطنة") }
+    var consultSheetInitialReason by remember { mutableStateOf("") }
 
     var showVitalsDialog by remember { mutableStateOf(false) }
+    var editingVital by remember { mutableStateOf<VitalSignEntity?>(null) }
     var showEventDialog by remember { mutableStateOf(false) }
+    var editingEvent by remember { mutableStateOf<ClinicalEventEntity?>(null) }
     var showCallDialog by remember { mutableStateOf(false) }
     var showAddMedSheet by remember { mutableStateOf<MedicationSheetType?>(null) }
+    var editingMed by remember { mutableStateOf<MedicationEntity?>(null) }
     var showAddOrderCat by remember { mutableStateOf<OrderCategory?>(null) }
     var editingOrder by remember { mutableStateOf<ClinicalOrderEntity?>(null) }
     var showAddTaskDialog by remember { mutableStateOf(false) }
+    var editingTask by remember { mutableStateOf<WardTaskEntity?>(null) }
 
     val currentChart = chart
     if (currentChart == null) {
@@ -211,13 +230,15 @@ fun PatientChartScreen(
         context.startActivity(Intent.createChooser(intent, "Send Case Update via WhatsApp"))
     }
 
-    // Auto-lookup today's On-Call Resident for this patient's specialty (Sign-Under helper!)
-    val signUnderResident = remember(doctors, p.specialty, p.customSpecialtyLabel, p.residentName) {
-        doctors.firstOrNull {
-            it.role == DoctorRole.RESIDENT && it.isOnDutyToday &&
-                (if (p.customSpecialtyLabel.isNotBlank()) it.displaySpecialty.equals(p.customSpecialtyLabel, true)
-                else it.specialty == p.specialty)
-        }
+    // Auto-lookup today's responsible On-Call Resident per Al-Andalus Hospital protocol (Dr. Shadad):
+    // Internal Med & Oncology -> طبيب الطوارئ (NEVER عناية الباطنة); Spine -> Orthopedics; Brain/Vascular/etc -> Gen Surgery!
+    val signUnderResident = remember(doctors, p.specialty, p.customSpecialtyLabel, p.primaryDiagnosis) {
+        com.andalushospital.warddoctor.domain.AlAndalusDutyRoutingEngine.findResponsibleResidentForPatient(
+            doctors = doctors,
+            specialty = p.specialty,
+            customSpecialtyLabel = p.customSpecialtyLabel,
+            diagnosis = p.primaryDiagnosis
+        )
     }
 
     Column(
@@ -267,18 +288,20 @@ fun PatientChartScreen(
                 )
             }
             ExpressiveTonalIconButton(
+                icon = Icons.Rounded.Edit,
+                contentDescription = "Edit Patient",
+                onClick = { showEditPatientDialog = true },
+                circular = true,
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            ExpressiveTonalIconButton(
                 icon = Icons.Rounded.AutoAwesome,
                 contentDescription = "AI Voice / Scan for Room",
                 onClick = { onOpenAiForRoom(p.roomNumber) },
                 circular = true,
                 containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                 contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-            )
-            ExpressiveTonalIconButton(
-                icon = Icons.Rounded.Badge,
-                contentDescription = "On-Call Team",
-                onClick = onOpenResidentsSheet,
-                circular = true
             )
             Box {
                 ExpressiveTonalIconButton(
@@ -288,6 +311,20 @@ fun PatientChartScreen(
                     circular = true
                 )
                 DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Edit Patient Details") },
+                        onClick = {
+                            showMoreMenu = false
+                            showEditPatientDialog = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("On-Call Team") },
+                        onClick = {
+                            showMoreMenu = false
+                            onOpenResidentsSheet()
+                        }
+                    )
                     DropdownMenuItem(
                         text = { Text("Send WhatsApp SBAR Update") },
                         onClick = {
@@ -313,7 +350,8 @@ fun PatientChartScreen(
             }
         }
 
-        // 2. CLINICAL CONTEXT & FULL ATTENDING DOCTOR STRIP (NEVER CUT OFF!)
+        // 2. CLINICAL CONTEXT & FULL ATTENDING / RESIDENT DOCTOR STRIP (TAP TO EDIT ANY DETAIL!)
+        val arHeader = com.andalushospital.warddoctor.ui.i18n.L10n.isArabic
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -330,37 +368,60 @@ fun PatientChartScreen(
                     textAlign = androidx.compose.ui.text.style.TextAlign.Start,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showEditPatientDialog = true }
                 )
             }
 
-            // Prominent Full Attending Doctor + Sign-Under Resident + 1-Tap Call / WhatsApp
-            val signName = signUnderResident?.name ?: p.residentName
+            // CRITICAL FIX: Always prioritize the patient's own saved `p.residentName` BEFORE default specialty on-call resident!
+            val explicitResident = p.residentName.trim()
+            val todayOnCallName = signUnderResident?.name?.trim().orEmpty()
+            val residentMatchesToday = explicitResident.isNotBlank() && todayOnCallName.isNotBlank() && (
+                explicitResident.equals(todayOnCallName, ignoreCase = true) ||
+                    explicitResident.contains(todayOnCallName, ignoreCase = true) ||
+                    todayOnCallName.contains(explicitResident, ignoreCase = true)
+                )
+            val residentDisplayLine = when {
+                explicitResident.isNotBlank() && residentMatchesToday ->
+                    if (arHeader) "النائب: $explicitResident • نبطشي اليوم" else "Resident: $explicitResident • On-Call Today"
+                explicitResident.isNotBlank() ->
+                    if (arHeader) "النائب: $explicitResident" else "Resident: $explicitResident"
+                todayOnCallName.isNotBlank() ->
+                    if (arHeader) "نايب القسم اليوم: $todayOnCallName" else "On-Call Res: $todayOnCallName"
+                else ->
+                    if (arHeader) "اضغط لإضافة / تعديل النائب" else "Tap to set Resident"
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { showEditPatientDialog = true }
+                        .padding(vertical = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Icon(Icons.Rounded.Badge, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
                         Text(
-                            text = p.attendingDoctorName.ifBlank { "No Attending" },
+                            text = p.attendingDoctorName.ifBlank { if (arHeader) "اضغط لإضافة الاستشاري" else "Tap to set Attending" },
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold,
                             maxLines = 2
                         )
                     }
-                    if (signName.isNotBlank()) {
-                        Text(
-                            text = "Sign under: $signName",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = residentDisplayLine,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Spacer(Modifier.width(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -372,15 +433,20 @@ fun PatientChartScreen(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(13.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("WhatsApp Dr", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                         }
                     }
-                    val phone = signUnderResident?.phone?.ifBlank { p.residentPhone }
-                        ?: p.residentPhone.ifBlank { p.attendingDoctorPhone }
+                    val matchedExplicitResPhone = if (explicitResident.isNotBlank()) {
+                        doctors.firstOrNull { it.name.equals(explicitResident, ignoreCase = true) }?.phone.orEmpty()
+                    } else ""
+                    val phone = p.residentPhone
+                        .ifBlank { matchedExplicitResPhone }
+                        .ifBlank { if (explicitResident.isBlank()) signUnderResident?.phone.orEmpty() else "" }
+                        .ifBlank { p.attendingDoctorPhone }
                     if (phone.isNotBlank()) {
                         Surface(
                             onClick = {
@@ -394,12 +460,12 @@ fun PatientChartScreen(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Icon(Icons.Rounded.Phone, contentDescription = null, modifier = Modifier.size(13.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text(
-                                    if (signUnderResident?.phone?.isNotBlank() == true || p.residentPhone.isNotBlank()) "Call Res" else "Call Dr",
+                                    if (p.residentPhone.isNotBlank() || matchedExplicitResPhone.isNotBlank() || (explicitResident.isBlank() && signUnderResident?.phone?.isNotBlank() == true)) "Call Res" else "Call Dr",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -526,13 +592,18 @@ fun PatientChartScreen(
                                         returnedFromOrAt = if (st == CareStatus.POST_OP) now else p.returnedFromOrAt
                                     )
                                     viewModel.updatePatient(updated)
+                                    val timeStr = ClinicalTimeUtils.formatTime24(now)
+                                    val stAr = com.andalushospital.warddoctor.ui.i18n.L10n.t(st.label)
+                                    val prevStAr = com.andalushospital.warddoctor.ui.i18n.L10n.t(p.careStatus.label)
                                     viewModel.logEvent(
                                         com.andalushospital.warddoctor.data.entity.ClinicalEventEntity(
                                             patientId = p.id,
                                             eventType = if (st == CareStatus.POST_OP) com.andalushospital.warddoctor.data.model.EventType.POST_OP_RETURN
                                             else com.andalushospital.warddoctor.data.model.EventType.HANDOVER_NOTE,
-                                            title = "Status changed → ${st.label} @ ${ClinicalTimeUtils.formatTime24(now)}",
-                                            details = "Room ${p.roomNumber} moved from ${p.careStatus.label} to ${st.label}.",
+                                            title = if (com.andalushospital.warddoctor.ui.i18n.L10n.isArabic) "تغيير الحالة ← $stAr @ $timeStr"
+                                            else "Status changed → ${st.label} @ $timeStr",
+                                            details = if (com.andalushospital.warddoctor.ui.i18n.L10n.isArabic) "غرفة ${p.roomNumber}: تغيرت الحالة من $prevStAr إلى $stAr"
+                                            else "Room ${p.roomNumber} moved from ${p.careStatus.label} to ${st.label}.",
                                             createdAt = now
                                         )
                                     )
@@ -557,7 +628,7 @@ fun PatientChartScreen(
             }
         }
 
-        // 3. SIMPLIFIED 4-TAB BAR (ALL 4 FIT 100% CLEANLY WITHOUT CLIPPING IN ARABIC & ENGLISH!)
+        // 3. FITTED FULL-WIDTH 4-TAB BAR (ZERO CLIPPING ON 360dp+ PHONES IN ARABIC & ENGLISH!)
         val ar = com.andalushospital.warddoctor.ui.i18n.L10n.isArabic
         val todoCount = currentChart.openTasks.size + currentChart.totalUnchartedPaperItems
         val drugCount = currentChart.activeDrugSheet.size
@@ -571,171 +642,240 @@ fun PatientChartScreen(
             if (ar) "العلامات (${currentChart.vitals.size})" else "Vitals (${currentChart.vitals.size})",
             if (ar) "الملف / OR" else "Chart/OR"
         )
-        val tabScrollState = rememberScrollState()
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(tabScrollState)
-                .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            tabs.forEachIndexed { idx, label ->
-                ExpressivePillTab(
-                    label = label,
-                    selected = selectedTab == idx,
-                    onClick = { selectedTab = idx }
-                )
-            }
-        }
+        ExpressiveConnectedToggleRow(
+            labels = tabs,
+            selectedIndex = selectedTab.coerceIn(0, 3),
+            onSelect = { selectedTab = it },
+            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
+        )
 
-        // 4. PIXELPLAYER ROUNDED WORKSPACE SHEET
+        // 4. PIXELPLAYER ROUNDED WORKSPACE SHEET (SMOOTH ANIMATED TAB TRANSITIONS)
         ExpressiveWorkspaceSheet(modifier = Modifier.weight(1f)) {
-            when (selectedTab) {
-                0 -> PatientTodoTab(
-                    chart = currentChart,
-                    onAddTask = { viewModel.addTask(it) },
-                    onToggleTask = { viewModel.toggleTask(it) },
-                    onSnoozeTask = { task, mins -> viewModel.snoozeTask(task, mins) },
-                    onDeleteTask = { viewModel.deleteTask(it) },
-                    onToggleMedPaper = { viewModel.toggleMedicationPaper(it) },
-                    onToggleOrderPaper = { viewModel.toggleOrderPaper(it) },
-                    onMarkAdmissionWritten = { viewModel.updatePatient(p.copy(admissionSheetWritten = true)) },
-                    onMarkPostOpSheetWritten = { viewModel.updatePatient(p.copy(postOpDrugSheetDone = true)) },
-                    onOpenObGynSection = { selectedTab = 3 },
-                    onQuickVitals = { showVitalsDialog = true },
-                    onQuickEvent = { showEventDialog = true },
-                    onQuickCall = { showCallDialog = true },
-                    onOpenCustomTask = { showAddTaskDialog = true }
-                )
-
-                1 -> Column(modifier = Modifier.fillMaxSize()) {
-                    // Single crisp 3-way toggle (Drug Sheet | Once | Orders) — ZERO double-stacked toggle bars!
-                    ExpressiveConnectedToggleRow(
-                        labels = listOf(
-                            if (ar) "الأدوية ($drugCount)" else "Drug ($drugCount)",
-                            "Once ($onceCount)",
-                            if (ar) "الطلبات ($ordersCount)" else "Orders ($ordersCount)"
-                        ),
-                        selectedIndex = medsOrdersSubTab.coerceIn(0, 2),
-                        onSelect = { medsOrdersSubTab = it },
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
+            androidx.compose.animation.AnimatedContent(
+                targetState = selectedTab,
+                transitionSpec = {
+                    androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(170)) togetherWith
+                        androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(110))
+                },
+                label = "patient_chart_tabs",
+                modifier = Modifier.fillMaxSize()
+            ) { tabIdx ->
+                when (tabIdx) {
+                    0 -> PatientTodoTab(
+                        chart = currentChart,
+                        onAddTask = { viewModel.addTask(it) },
+                        onToggleTask = { viewModel.toggleTask(it) },
+                        onEditTask = { editingTask = it },
+                        onSnoozeTask = { task, mins -> viewModel.snoozeTask(task, mins) },
+                        onDeleteTask = { viewModel.deleteTask(it) },
+                        onToggleMedPaper = { viewModel.toggleMedicationPaper(it) },
+                        onToggleOrderPaper = { viewModel.toggleOrderPaper(it) },
+                        onMarkAdmissionWritten = { viewModel.updatePatient(p.copy(admissionSheetWritten = true)) },
+                        onMarkPostOpSheetWritten = { viewModel.updatePatient(p.copy(postOpDrugSheetDone = true)) },
+                        onOpenObGynSection = { selectedTab = 3 },
+                        onQuickVitals = { showVitalsDialog = true },
+                        onQuickEvent = { showEventDialog = true },
+                        onQuickCall = { showCallDialog = true },
+                        onOpenCustomTask = { showAddTaskDialog = true }
                     )
-                    when (medsOrdersSubTab) {
-                        0 -> MedicationSheetsTab(
-                            chart = currentChart,
-                            activeSheet = MedicationSheetType.DRUG_SHEET,
-                            onAddDrug = { showAddMedSheet = it },
-                            onTogglePaper = { viewModel.toggleMedicationPaper(it) },
-                            onToggleAdministered = { viewModel.toggleMedicationAdministered(it) },
-                            onToggleActive = { viewModel.toggleMedicationActive(it) },
-                            onDelete = { viewModel.deleteMedication(it) }
-                        )
-                        1 -> MedicationSheetsTab(
-                            chart = currentChart,
-                            activeSheet = MedicationSheetType.ONCE_SHEET,
-                            onAddDrug = { showAddMedSheet = it },
-                            onTogglePaper = { viewModel.toggleMedicationPaper(it) },
-                            onToggleAdministered = { viewModel.toggleMedicationAdministered(it) },
-                            onToggleActive = { viewModel.toggleMedicationActive(it) },
-                            onDelete = { viewModel.deleteMedication(it) }
-                        )
-                        else -> OrdersAndConsultsTab(
-                            chart = currentChart,
-                            floorTitle = patientFloorTitle,
-                            onAddOrder = { showAddOrderCat = it },
-                            onTogglePaper = { viewModel.toggleOrderPaper(it) },
-                            onEditOrder = { editingOrder = it },
-                            onDeleteOrder = { viewModel.deleteClinicalOrder(it) },
-                            onCopyConsultMsg = { msg ->
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("Consult Update", msg))
-                                viewModel.showMessage("Copied Consult update for Ward WhatsApp Group")
-                            },
-                            onShareConsultMsg = { msg ->
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, msg)
-                                }
-                                context.startActivity(Intent.createChooser(intent, "Share to Ward Doctors WhatsApp"))
-                            }
-                        )
-                    }
-                }
 
-                2 -> Column(modifier = Modifier.fillMaxSize()) {
-                    ExpressiveConnectedToggleRow(
-                        labels = listOf(
-                            if (ar) "العلامات (${currentChart.vitals.size})" else "Vitals (${currentChart.vitals.size})",
-                            if (ar) "السجل والأحداث" else "Timeline"
-                        ),
-                        selectedIndex = vitalsLogSubTab,
-                        onSelect = { vitalsLogSubTab = it },
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
-                    )
-                    if (vitalsLogSubTab == 0) {
-                        VitalsTab(
-                            chart = currentChart,
-                            onAddVitals = { showVitalsDialog = true },
-                            onTogglePaper = { viewModel.toggleVitalPaperCharted(it) },
-                            onDelete = { viewModel.deleteVital(it) }
+                    1 -> Column(modifier = Modifier.fillMaxSize()) {
+                        // Single crisp 3-way toggle (Drug Sheet | Once | Orders) — ZERO double-stacked toggle bars!
+                        ExpressiveConnectedToggleRow(
+                            labels = listOf(
+                                if (ar) "الأدوية ($drugCount)" else "Drug ($drugCount)",
+                                "Once ($onceCount)",
+                                if (ar) "الطلبات ($ordersCount)" else "Orders ($ordersCount)"
+                            ),
+                            selectedIndex = medsOrdersSubTab.coerceIn(0, 2),
+                            onSelect = { medsOrdersSubTab = it },
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
                         )
-                    } else {
-                        TimelineAndEventsTab(
-                            chart = currentChart,
-                            onQuickEvent = { showEventDialog = true },
-                            onQuickCall = { showCallDialog = true },
-                            onQuickTask = { showAddTaskDialog = true },
-                            onDeleteEvent = { viewModel.deleteEvent(it) }
-                        )
-                    }
-                }
-
-                3 -> HistoryAndOrTab(
-                    chart = currentChart,
-                    onUpdatePatient = { viewModel.updatePatient(it) },
-                    onLogOrEvent = { title, details ->
-                        viewModel.logEvent(
-                            com.andalushospital.warddoctor.data.entity.ClinicalEventEntity(
-                                patientId = p.id,
-                                eventType = com.andalushospital.warddoctor.data.model.EventType.POST_OP_RETURN,
-                                title = title,
-                                details = details
+                        when (medsOrdersSubTab) {
+                            0 -> MedicationSheetsTab(
+                                chart = currentChart,
+                                activeSheet = MedicationSheetType.DRUG_SHEET,
+                                onAddDrug = { showAddMedSheet = it },
+                                onEditMed = { editingMed = it },
+                                onTogglePaper = { viewModel.toggleMedicationPaper(it) },
+                                onToggleAdministered = { viewModel.toggleMedicationAdministered(it) },
+                                onToggleActive = { viewModel.toggleMedicationActive(it) },
+                                onDelete = { viewModel.deleteMedication(it) }
                             )
+                            1 -> MedicationSheetsTab(
+                                chart = currentChart,
+                                activeSheet = MedicationSheetType.ONCE_SHEET,
+                                onAddDrug = { showAddMedSheet = it },
+                                onEditMed = { editingMed = it },
+                                onTogglePaper = { viewModel.toggleMedicationPaper(it) },
+                                onToggleAdministered = { viewModel.toggleMedicationAdministered(it) },
+                                onToggleActive = { viewModel.toggleMedicationActive(it) },
+                                onDelete = { viewModel.deleteMedication(it) }
+                            )
+                            else -> OrdersAndConsultsTab(
+                                chart = currentChart,
+                                floorTitle = patientFloorTitle,
+                                onAddOrder = { showAddOrderCat = it },
+                                onOpenConsultLadder = { spec, reason ->
+                                    consultSheetInitialSpec = spec.ifBlank { "باطنة" }
+                                    consultSheetInitialReason = reason
+                                    showConsultWhatsAppSheet = true
+                                },
+                                onTogglePaper = { viewModel.toggleOrderPaper(it) },
+                                onEditOrder = { editingOrder = it },
+                                onDeleteOrder = { viewModel.deleteClinicalOrder(it) },
+                                onCopyConsultMsg = { msg ->
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("Consult Update", msg))
+                                    viewModel.showMessage("Copied Consult update for Ward WhatsApp Group")
+                                },
+                                onShareConsultMsg = { msg ->
+                                    com.andalushospital.warddoctor.domain.AlAndalusDutyRoutingEngine.shareToWhatsApp(context, msg)
+                                }
+                            )
+                        }
+                    }
+
+                    2 -> Column(modifier = Modifier.fillMaxSize()) {
+                        ExpressiveConnectedToggleRow(
+                            labels = listOf(
+                                if (ar) "العلامات (${currentChart.vitals.size})" else "Vitals (${currentChart.vitals.size})",
+                                if (ar) "السجل والأحداث" else "Timeline"
+                            ),
+                            selectedIndex = vitalsLogSubTab,
+                            onSelect = { vitalsLogSubTab = it },
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
                         )
-                    },
-                    onQuickPostOpMeds = {
-                        selectedTab = 1
-                        medsOrdersSubTab = 0
-                        showAddMedSheet = MedicationSheetType.DRUG_SHEET
-                    },
-                    onSavedToast = { viewModel.showMessage("Patient chart saved") }
-                )
+                        if (vitalsLogSubTab == 0) {
+                            VitalsTab(
+                                chart = currentChart,
+                                onAddVitals = { showVitalsDialog = true },
+                                onEditVital = { editingVital = it },
+                                onTogglePaper = { viewModel.toggleVitalPaperCharted(it) },
+                                onDelete = { viewModel.deleteVital(it) }
+                            )
+                        } else {
+                            TimelineAndEventsTab(
+                                chart = currentChart,
+                                onQuickEvent = { showEventDialog = true },
+                                onQuickCall = { showCallDialog = true },
+                                onQuickTask = { showAddTaskDialog = true },
+                                onEditEvent = { editingEvent = it },
+                                onDeleteEvent = { viewModel.deleteEvent(it) }
+                            )
+                        }
+                    }
+
+                    else -> HistoryAndOrTab(
+                        chart = currentChart,
+                        doctors = doctors,
+                        onUpdatePatient = { viewModel.updatePatient(it) },
+                        onLogOrEvent = { title, details ->
+                            viewModel.logEvent(
+                                ClinicalEventEntity(
+                                    patientId = p.id,
+                                    eventType = com.andalushospital.warddoctor.data.model.EventType.POST_OP_RETURN,
+                                    title = title,
+                                    details = details
+                                )
+                            )
+                        },
+                        onQuickPostOpMeds = {
+                            selectedTab = 1
+                            medsOrdersSubTab = 0
+                            showAddMedSheet = MedicationSheetType.DRUG_SHEET
+                        },
+                        onSavedToast = { viewModel.showMessage("Patient chart saved") }
+                    )
+                }
             }
         }
     }
 
     // ==================== DIALOGS ====================
-    if (showVitalsDialog) {
-        QuickVitalsDialog(
+    if (showConsultWhatsAppSheet) {
+        com.andalushospital.warddoctor.ui.components.PatientConsultWhatsAppSheet(
             chart = currentChart,
-            onDismiss = { showVitalsDialog = false },
-            onSave = { v ->
-                viewModel.recordVital(v)
-                showVitalsDialog = false
+            initialConsultSpecialty = consultSheetInitialSpec,
+            initialReason = consultSheetInitialReason,
+            savedConsultantSchedule = savedConsultantSchedule,
+            doctors = doctors,
+            onToast = { viewModel.showMessage(it) },
+            onSaveConsultOrder = { spec, contactedDoc, reply, whatsappMsg ->
+                viewModel.addClinicalOrder(
+                    ClinicalOrderEntity(
+                        patientId = p.id,
+                        category = OrderCategory.CONSULT,
+                        title = "عرض $spec",
+                        details = whatsappMsg,
+                        urgency = com.andalushospital.warddoctor.data.model.OrderUrgency.URGENT,
+                        consultDoctorName = contactedDoc,
+                        consultCallOutcome = if (contactedDoc.isNotBlank()) "Answered — Will Visit" else "Not Called",
+                        consultAnsweredAt = if (contactedDoc.isNotBlank()) System.currentTimeMillis() else null,
+                        consultExpectedVisit = reply
+                    )
+                )
+            },
+            onDismiss = { showConsultWhatsAppSheet = false }
+        )
+    }
+
+    if (showEditPatientDialog) {
+        val patientFloor = floors.firstOrNull { it.floorNumber == p.floorNumber } ?: activeFloor
+        val occupiedOnFloor = activeFloorCharts.filter { it.patient.floorNumber == patientFloor.floorNumber }
+            .map { it.patient.roomNumber }.toSet()
+        val availableTransferRooms = patientFloor.roomNumbers.filter { it !in occupiedOnFloor }
+        EditPatientProfileDialog(
+            patient = p,
+            floor = patientFloor,
+            availableRoomsForTransfer = availableTransferRooms,
+            doctors = doctors,
+            customSpecialties = customOptions.filter { it.optionType == CustomOptionType.SPECIALTY }.map { it.label },
+            onAddCustomSpecialty = { viewModel.addCustomOption(CustomOptionType.SPECIALTY, it) },
+            onDismiss = { showEditPatientDialog = false },
+            onSavePatient = { updated ->
+                viewModel.updatePatient(updated, showToast = true)
+                showEditPatientDialog = false
+            },
+            onTransferRoom = { targetRoom ->
+                viewModel.transferPatient(p, targetRoom)
             }
         )
     }
 
-    if (showEventDialog) {
+    if (showVitalsDialog || editingVital != null) {
+        val editV = editingVital
+        QuickVitalsDialog(
+            chart = currentChart,
+            existingVital = editV,
+            onDismiss = {
+                showVitalsDialog = false
+                editingVital = null
+            },
+            onSave = { v ->
+                if (editV != null) viewModel.updateVital(v) else viewModel.recordVital(v)
+                showVitalsDialog = false
+                editingVital = null
+            }
+        )
+    }
+
+    if (showEventDialog || editingEvent != null) {
+        val editE = editingEvent
         QuickEventDialog(
             patient = p,
             customEventPresets = customOptions.filter { it.optionType == CustomOptionType.EVENT_PRESET }.map { it.label },
             onAddCustomPreset = { viewModel.addCustomOption(CustomOptionType.EVENT_PRESET, it) },
-            onDismiss = { showEventDialog = false },
-            onSave = { ev ->
-                viewModel.logEvent(ev)
+            existingEvent = editE,
+            doctors = doctors,
+            onDismiss = {
                 showEventDialog = false
+                editingEvent = null
+            },
+            onSave = { ev ->
+                if (editE != null) viewModel.updateEvent(ev) else viewModel.logEvent(ev)
+                showEventDialog = false
+                editingEvent = null
             }
         )
     }
@@ -752,7 +892,9 @@ fun PatientChartScreen(
         )
     }
 
-    showAddMedSheet?.let { sheet ->
+    if (showAddMedSheet != null || editingMed != null) {
+        val editM = editingMed
+        val sheet = editM?.sheetType ?: showAddMedSheet ?: MedicationSheetType.DRUG_SHEET
         val optType = if (sheet == MedicationSheetType.ONCE_SHEET) CustomOptionType.ONCE_PRESET else CustomOptionType.DRUG_PRESET
         AddMedicationDialog(
             patient = p,
@@ -762,10 +904,16 @@ fun PatientChartScreen(
                 val t = if (st == MedicationSheetType.ONCE_SHEET) CustomOptionType.ONCE_PRESET else CustomOptionType.DRUG_PRESET
                 viewModel.addCustomOption(t, lbl)
             },
-            onDismiss = { showAddMedSheet = null },
-            onSave = { med ->
-                viewModel.addMedication(med)
+            existingMed = editM,
+            doctors = doctors,
+            onDismiss = {
                 showAddMedSheet = null
+                editingMed = null
+            },
+            onSave = { med ->
+                if (editM != null) viewModel.updateMedication(med) else viewModel.addMedication(med)
+                showAddMedSheet = null
+                editingMed = null
             }
         )
     }
@@ -812,15 +960,21 @@ fun PatientChartScreen(
         )
     }
 
-    if (showAddTaskDialog) {
+    if (showAddTaskDialog || editingTask != null) {
+        val editT = editingTask
         AddWardTaskDialog(
             floorNumber = p.floorNumber,
             patientId = p.id,
             roomNumber = p.roomNumber,
-            onDismiss = { showAddTaskDialog = false },
-            onSave = { task ->
-                viewModel.addTask(task)
+            existingTask = editT,
+            onDismiss = {
                 showAddTaskDialog = false
+                editingTask = null
+            },
+            onSave = { task ->
+                if (editT != null) viewModel.updateTask(task) else viewModel.addTask(task)
+                showAddTaskDialog = false
+                editingTask = null
             }
         )
     }
@@ -875,7 +1029,8 @@ private fun TimelineAndEventsTab(
     onQuickEvent: () -> Unit,
     onQuickCall: () -> Unit,
     onQuickTask: () -> Unit,
-    onDeleteEvent: (com.andalushospital.warddoctor.data.entity.ClinicalEventEntity) -> Unit
+    onEditEvent: (ClinicalEventEntity) -> Unit,
+    onDeleteEvent: (ClinicalEventEntity) -> Unit
 ) {
     var tableMode by remember { mutableStateOf(true) }
     val timelineRows = remember(chart) { ClinicalTimelineBuilder.build(chart) }
@@ -999,6 +1154,7 @@ private fun TimelineAndEventsTab(
             val sortedEvents = chart.events.sortedByDescending { it.createdAt }
             items(sortedEvents, key = { it.id }) { ev ->
                 Card(
+                    onClick = { onEditEvent(ev) },
                     shape = CardExpressiveShape,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
                 ) {
@@ -1014,8 +1170,13 @@ private fun TimelineAndEventsTab(
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
                             )
-                            IconButton(onClick = { onDeleteEvent(ev) }, modifier = Modifier.size(44.dp)) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { onEditEvent(ev) }, modifier = Modifier.size(44.dp)) {
+                                    Icon(Icons.Rounded.Edit, contentDescription = "Edit", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(onClick = { onDeleteEvent(ev) }, modifier = Modifier.size(44.dp)) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                         Text(ev.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -1053,8 +1214,9 @@ private fun TimelineAndEventsTab(
 private fun VitalsTab(
     chart: PatientFullChart,
     onAddVitals: () -> Unit,
-    onTogglePaper: (com.andalushospital.warddoctor.data.entity.VitalSignEntity) -> Unit,
-    onDelete: (com.andalushospital.warddoctor.data.entity.VitalSignEntity) -> Unit
+    onEditVital: (VitalSignEntity) -> Unit,
+    onTogglePaper: (VitalSignEntity) -> Unit,
+    onDelete: (VitalSignEntity) -> Unit
 ) {
     val sorted = remember(chart.vitals) { chart.vitals.sortedByDescending { it.recordedAt } }
     LazyColumn(
@@ -1076,6 +1238,7 @@ private fun VitalsTab(
         item { VitalsTrendChart(vitals = sorted) }
         items(sorted, key = { it.id }) { v ->
             Card(
+                onClick = { onEditVital(v) },
                 shape = CardExpressiveShape,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
             ) {
@@ -1093,8 +1256,13 @@ private fun VitalsTab(
                             )
                             News2Badge(v.news2Score, v.gcs)
                         }
-                        IconButton(onClick = { onDelete(v) }, modifier = Modifier.size(44.dp)) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { onEditVital(v) }, modifier = Modifier.size(44.dp)) {
+                                Icon(Icons.Rounded.Edit, contentDescription = "Edit", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { onDelete(v) }, modifier = Modifier.size(44.dp)) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1104,7 +1272,10 @@ private fun VitalsTab(
                         VitalMetricCell("GCS", "${v.gcs ?: 15}/15", (v.gcs ?: 15) < 15, Modifier.weight(0.85f))
                     }
                     val extras = buildList {
-                        if (v.oxygenSupport.isSupplemental) add("O2: ${v.oxygenSupport.label}")
+                        if (v.oxygenSupport.isSupplemental) {
+                            val lpm = v.oxygenLiters?.let { " ${it.toInt()}L/m" }.orEmpty()
+                            add("O2: ${v.oxygenSupport.label}$lpm")
+                        }
                         if (v.temperature != null) add("Temp: ${"%.1f".format(v.temperature)}°C")
                         if (v.rbs != null) add("RBS: ${v.rbs}")
                         if (v.respiratoryRate != null) add("RR: ${v.respiratoryRate}")
@@ -1135,6 +1306,7 @@ private fun MedicationSheetsTab(
     chart: PatientFullChart,
     activeSheet: MedicationSheetType,
     onAddDrug: (MedicationSheetType) -> Unit,
+    onEditMed: (MedicationEntity) -> Unit,
     onTogglePaper: (MedicationEntity) -> Unit,
     onToggleAdministered: (MedicationEntity) -> Unit,
     onToggleActive: (MedicationEntity) -> Unit,
@@ -1168,6 +1340,7 @@ private fun MedicationSheetsTab(
 
         items(list, key = { it.id }) { med ->
             Card(
+                onClick = { onEditMed(med) },
                 shape = CardExpressiveShape,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                 border = if (!med.isWrittenOnPaperSheet && med.isActive) {
@@ -1193,8 +1366,13 @@ private fun MedicationSheetsTab(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        IconButton(onClick = { onDelete(med) }, modifier = Modifier.size(44.dp)) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { onEditMed(med) }, modifier = Modifier.size(44.dp)) {
+                                Icon(Icons.Rounded.Edit, contentDescription = "Edit", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { onDelete(med) }, modifier = Modifier.size(44.dp)) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
 
@@ -1263,12 +1441,14 @@ private fun OrdersAndConsultsTab(
     chart: PatientFullChart,
     floorTitle: String,
     onAddOrder: (OrderCategory) -> Unit,
+    onOpenConsultLadder: (consultSpec: String, reason: String) -> Unit,
     onTogglePaper: (ClinicalOrderEntity) -> Unit,
     onEditOrder: (ClinicalOrderEntity) -> Unit,
     onDeleteOrder: (ClinicalOrderEntity) -> Unit,
     onCopyConsultMsg: (String) -> Unit,
     onShareConsultMsg: (String) -> Unit
 ) {
+    val ar = com.andalushospital.warddoctor.ui.i18n.L10n.isArabic
     var catFilter by remember { mutableStateOf<OrderCategory?>(null) }
     val filtered = remember(chart.orders, catFilter) {
         chart.orders
@@ -1287,6 +1467,12 @@ private fun OrdersAndConsultsTab(
                 QuickActionChip("+ Radiology", Icons.Default.LocalHospital, { onAddOrder(OrderCategory.RADIOLOGY) }, emphasized = true)
                 QuickActionChip("+ Blood", Icons.Default.Bloodtype, { onAddOrder(OrderCategory.BLOOD) }, emphasized = true)
                 QuickActionChip("+ Consult", Icons.Default.Phone, { onAddOrder(OrderCategory.CONSULT) }, emphasized = true)
+                QuickActionChip(
+                    label = if (ar) "طلب عرض (استشاري اليوم + واتساب)" else "Consult Call Ladder + WhatsApp",
+                    icon = Icons.Default.Share,
+                    onClick = { onOpenConsultLadder("باطنة", "") },
+                    emphasized = true
+                )
             }
         }
 
@@ -1358,7 +1544,7 @@ private fun OrdersAndConsultsTab(
                         )
                     }
 
-                    // Consult (طلب عرض) Live Status + 1-tap WhatsApp Ward Group Copy/Share
+                    // Consult (طلب عرض) Live Status + 1-tap Ordered Call Ladder & WhatsApp Ward Group Copy/Share
                     if (ord.category == OrderCategory.CONSULT) {
                         Surface(
                             color = if (ord.consultCallOutcome == "No Answer") ClinicalPalette.criticalBg else MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1383,7 +1569,22 @@ private fun OrdersAndConsultsTab(
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val cleanSpec = ord.title
+                                                .removePrefix("عرض ")
+                                                .removePrefix("Consult ")
+                                                .trim()
+                                                .ifBlank { "باطنة" }
+                                            onOpenConsultLadder(cleanSpec, ord.details)
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(Icons.Default.Phone, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(if (ar) "استشاري اليوم بالترتيب" else "Call Ladder", style = MaterialTheme.typography.labelSmall)
+                                    }
                                     OutlinedButton(
                                         onClick = { onCopyConsultMsg(buildConsultWhatsAppMessage(floorTitle, chart.patient, ord)) },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
@@ -1443,15 +1644,19 @@ private fun OrdersAndConsultsTab(
 @Composable
 private fun HistoryAndOrTab(
     chart: PatientFullChart,
+    doctors: List<DoctorEntity>,
     onUpdatePatient: (com.andalushospital.warddoctor.data.entity.PatientEntity) -> Unit,
     onLogOrEvent: (String, String) -> Unit,
     onQuickPostOpMeds: () -> Unit,
     onSavedToast: () -> Unit
 ) {
+    val ar = com.andalushospital.warddoctor.ui.i18n.L10n.isArabic
     val p = chart.patient
     var fullName by remember(p.id, p.fullName) { mutableStateOf(p.fullName) }
-    var ageText by remember(p.id, p.age) { mutableStateOf(if (p.age > 0) p.age.toString() else "") }
+    var age by remember(p.id, p.age) { mutableStateOf(p.age.takeIf { it > 0 }) }
     var gender by remember(p.id, p.gender) { mutableStateOf(p.gender) }
+    var specialty by remember(p.id, p.specialty) { mutableStateOf(p.specialty) }
+    var customSpec by remember(p.id, p.customSpecialtyLabel) { mutableStateOf(p.customSpecialtyLabel) }
     var attendingName by remember(p.id, p.attendingDoctorName) { mutableStateOf(p.attendingDoctorName) }
     var attendingPhone by remember(p.id, p.attendingDoctorPhone) { mutableStateOf(p.attendingDoctorPhone) }
     var residentName by remember(p.id, p.residentName) { mutableStateOf(p.residentName) }
@@ -1510,8 +1715,10 @@ private fun HistoryAndOrTab(
         onUpdatePatient(
             p.copy(
                 fullName = fullName.trim().ifBlank { p.fullName },
-                age = ageText.toIntOrNull() ?: p.age,
+                age = age ?: 0,
                 gender = gender,
+                specialty = specialty,
+                customSpecialtyLabel = if (specialty == Specialty.OTHER) customSpec.trim() else "",
                 attendingDoctorName = attendingName.trim(),
                 attendingDoctorPhone = attendingPhone.trim(),
                 residentName = residentName.trim(),
@@ -1597,7 +1804,7 @@ private fun HistoryAndOrTab(
             }
         }
 
-        // Clinical Alert Flags & Blood Group
+        // Clinical Alert Flags & Blood Group Select Menu
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
             shape = CardExpressiveShape
@@ -1614,12 +1821,13 @@ private fun HistoryAndOrTab(
                     FilterChip(selected = p.isFallRisk, onClick = { onUpdatePatient(p.copy(isFallRisk = !p.isFallRisk)) }, shape = CircleShape, label = { Text("Fall Risk") })
                 }
                 if (!showObCard) {
-                    OutlinedTextField(
-                        value = obDraft.bloodGroupRh,
-                        onValueChange = { obDraft = obDraft.copy(bloodGroupRh = it) },
-                        label = { Text("Blood Group & Rh (e.g. O-, A+)") },
-                        shape = RoundedCornerShape(16.dp),
-                        singleLine = true,
+                    val bloodOptions = listOf("", "O+", "O-", "A+", "A-", "B+", "B-", "AB+", "AB-")
+                    ClinicalSelectDropdown(
+                        label = if (ar) "فصيلة الدم و Rh" else "Blood Group & Rh",
+                        options = bloodOptions,
+                        selected = if (obDraft.bloodGroupRh in bloodOptions) obDraft.bloodGroupRh else "",
+                        onSelect = { obDraft = obDraft.copy(bloodGroupRh = it) },
+                        optionLabel = { it.ifBlank { if (ar) "غير محددة" else "Not recorded" } },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -1634,77 +1842,97 @@ private fun HistoryAndOrTab(
             }
         }
 
-        // Editable Patient Identity & Medical Team
+        // Editable Patient Identity & Medical Team (with Select Menus, Age Slider & Smart Doctor Pickers!)
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
             shape = CardExpressiveShape
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Patient Identity & Medical Team", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 OutlinedTextField(
                     value = fullName,
                     onValueChange = { fullName = it },
                     label = { Text("Patient Full Name") },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = ageText,
-                        onValueChange = { ageText = it.filter { c -> c.isDigit() }.take(3) },
-                        label = { Text("Age") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        shape = RoundedCornerShape(16.dp),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Gender.entries.forEach { g ->
-                        FilterChip(
-                            selected = gender == g,
-                            onClick = { gender = g },
-                            shape = CircleShape,
-                            label = { Text(g.label) }
-                        )
+                ClinicalIntSliderField(
+                    label = if (ar) "السن" else "Age",
+                    value = age ?: 45,
+                    onValueChange = { age = it },
+                    range = 0..100,
+                    step = 1,
+                    unit = if (ar) "سنة" else "yrs",
+                    isUnset = age == null,
+                    showClearButton = true,
+                    onClear = { age = null }
+                )
+                ExpressiveConnectedToggleRow(
+                    labels = Gender.entries.map { com.andalushospital.warddoctor.ui.i18n.L10n.t(it.label) },
+                    selectedIndex = Gender.entries.indexOf(gender).coerceAtLeast(0),
+                    onSelect = { gender = Gender.entries[it] }
+                )
+                ClinicalSpecialtySelectField(
+                    specialty = specialty,
+                    customSpecialtyLabel = customSpec,
+                    onSpecialtyChange = { sp ->
+                        specialty = sp
+                        if (sp != Specialty.OTHER) customSpec = ""
+                    },
+                    onCustomLabelChange = { customSpec = it }
+                )
+                ClinicalDoctorSelectField(
+                    label = if (ar) "الاستشاري / الطبيب المعالج" else "Attending Dr.",
+                    value = attendingName,
+                    onValueChange = { attendingName = it },
+                    doctors = doctors,
+                    role = DoctorRole.CONSULTANT,
+                    specialty = specialty,
+                    customSpecialtyLabel = customSpec,
+                    onSelectDoctorWithPhone = { name, phone ->
+                        attendingName = name
+                        if (phone.isNotBlank()) attendingPhone = phone
                     }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = attendingName,
-                        onValueChange = { attendingName = it },
-                        label = { Text("Attending Dr.") },
-                        shape = RoundedCornerShape(16.dp),
-                        singleLine = true,
-                        modifier = Modifier.weight(1.2f)
-                    )
-                    OutlinedTextField(
-                        value = attendingPhone,
-                        onValueChange = { attendingPhone = it },
-                        label = { Text("Dr. Phone") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                        shape = RoundedCornerShape(16.dp),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = residentName,
-                        onValueChange = { residentName = it },
-                        label = { Text("Resident / Sign-Under") },
-                        shape = RoundedCornerShape(16.dp),
-                        singleLine = true,
-                        modifier = Modifier.weight(1.2f)
-                    )
-                    OutlinedTextField(
-                        value = residentPhone,
-                        onValueChange = { residentPhone = it },
-                        label = { Text("Res. Phone") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                        shape = RoundedCornerShape(16.dp),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
+                )
+                OutlinedTextField(
+                    value = attendingPhone,
+                    onValueChange = { attendingPhone = it },
+                    label = { Text("Dr. Phone") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    shape = RoundedCornerShape(14.dp),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                ClinicalDoctorSelectField(
+                    label = if (ar) "النائب المسؤول (Resident)" else "Resident / Sign-Under",
+                    value = residentName,
+                    onValueChange = { residentName = it },
+                    doctors = doctors,
+                    role = DoctorRole.RESIDENT,
+                    specialty = specialty,
+                    customSpecialtyLabel = customSpec,
+                    paperSignedResidentName = p.residentName.takeIf { it.isNotBlank() },
+                    onSelectDoctorWithPhone = { name, phone ->
+                        residentName = name
+                        if (phone.isNotBlank()) residentPhone = phone
+                    }
+                )
+                OutlinedTextField(
+                    value = residentPhone,
+                    onValueChange = { residentPhone = it },
+                    label = { Text("Res. Phone") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    shape = RoundedCornerShape(14.dp),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                FilledTonalButton(
+                    onClick = { saveAllChanges() },
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (ar) "حفظ بيانات المريض والفريق ✓" else "Save Identity & Team ✓")
                 }
             }
         }
@@ -1741,7 +1969,10 @@ private fun HistoryAndOrTab(
                                 val now = System.currentTimeMillis()
                                 sentOrText = ClinicalTimeUtils.formatTime24(now)
                                 onUpdatePatient(p.copy(careStatus = CareStatus.IN_OR, sentToOrAt = now))
-                                onLogOrEvent("Sent to OR @ $sentOrText", "Procedure: ${procedure.ifBlank { "Surgery" }}")
+                                onLogOrEvent(
+                                    if (ar) "دخول العمليات (OR) @ $sentOrText" else "Sent to OR @ $sentOrText",
+                                    if (ar) "العملية: ${procedure.ifBlank { "جراحة" }}" else "Procedure: ${procedure.ifBlank { "Surgery" }}"
+                                )
                             },
                             shape = CircleShape,
                             modifier = Modifier.weight(1f)
@@ -1751,7 +1982,11 @@ private fun HistoryAndOrTab(
                                 val now = System.currentTimeMillis()
                                 retOrText = ClinicalTimeUtils.formatTime24(now)
                                 onUpdatePatient(p.copy(careStatus = CareStatus.POST_OP, returnedFromOrAt = now))
-                                onLogOrEvent("Returned from OR @ $retOrText", "Post-Op: transcribe Drug Sheet & Once Sheet orders.")
+                                onLogOrEvent(
+                                    if (ar) "خروج من العمليات (Post-Op) @ $retOrText" else "Returned from OR @ $retOrText",
+                                    if (ar) "ما بعد العملية: كتابة شيت العلاج (Drug Sheet) وعلاج مرة واحدة (Once Sheet)."
+                                    else "Post-Op: transcribe Drug Sheet & Once Sheet orders."
+                                )
                             },
                             shape = CircleShape,
                             modifier = Modifier.weight(1f)
@@ -1852,35 +2087,73 @@ fun AddWardTaskDialog(
     patientId: Long?,
     roomNumber: Int?,
     onDismiss: () -> Unit,
-    onSave: (WardTaskEntity) -> Unit
+    onSave: (WardTaskEntity) -> Unit,
+    existingTask: WardTaskEntity? = null
 ) {
-    var title by remember { mutableStateOf("") }
-    var details by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf(TaskCategory.VITALS_FOLLOWUP) }
-    var dueMinutes by remember { mutableStateOf<Int?>(60) }
-    var isUrgent by remember { mutableStateOf(false) }
+    val ar = com.andalushospital.warddoctor.ui.i18n.L10n.isArabic
+    val isEditing = existingTask != null
+    val key = existingTask?.id ?: -(roomNumber?.toLong() ?: 0L)
+
+    var title by remember(key) { mutableStateOf(existingTask?.title.orEmpty()) }
+    var details by remember(key) { mutableStateOf(existingTask?.details.orEmpty()) }
+    var category by remember(key) { mutableStateOf(existingTask?.category ?: TaskCategory.VITALS_FOLLOWUP) }
+    val initialDueMins = remember(key) {
+        val d = existingTask?.dueAt
+        if (d == null) {
+            if (isEditing) null else 60
+        } else {
+            val diff = ((d - System.currentTimeMillis()) / 60_000L).toInt()
+            diff.coerceIn(5, 480)
+        }
+    }
+    var dueMinutes by remember(key) { mutableStateOf(initialDueMins) }
+    var isUrgent by remember(key) { mutableStateOf(existingTask?.isUrgent ?: false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (roomNumber != null) "Reminder — Room $roomNumber" else "New Ward Reminder") },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.fillMaxWidth(0.94f),
+        title = {
+            Text(
+                when {
+                    isEditing -> if (ar) "تعديل المهمة / الميعاد" else "Edit Reminder / Task"
+                    roomNumber != null -> "Reminder — Room $roomNumber"
+                    else -> "New Ward Reminder"
+                }
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
                     label = { Text("What to remember?*") },
                     placeholder = { Text("e.g. Recheck BP after Lasix / Follow up CBC") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = details,
                     onValueChange = { details = it },
                     label = { Text("Notes (optional)") },
-                    singleLine = true,
+                    maxLines = 3,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
-                Text("Due In", style = MaterialTheme.typography.labelLarge)
+                ClinicalSelectDropdown(
+                    label = if (ar) "نوع المهمة (يحدد صوت التنبيه)" else "Task Category (sets alert sound)",
+                    options = TaskCategory.entries,
+                    selected = category,
+                    onSelect = { category = it },
+                    optionLabel = { com.andalushospital.warddoctor.ui.i18n.L10n.t(it.label) },
+                    modifier = Modifier.fillMaxWidth()
+                )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     listOf(
                         "15m" to 15,
@@ -1888,7 +2161,7 @@ fun AddWardTaskDialog(
                         "1h" to 60,
                         "2h" to 120,
                         "4h" to 240,
-                        "No time" to null
+                        (if (ar) "بدون ميعاد" else "No time") to null
                     ).forEach { (lbl, mins) ->
                         FilterChip(
                             selected = dueMinutes == mins,
@@ -1897,23 +2170,34 @@ fun AddWardTaskDialog(
                         )
                     }
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    listOf(
-                        TaskCategory.VITALS_FOLLOWUP,
-                        TaskCategory.POST_OP_CHECK,
-                        TaskCategory.LAB_FOLLOWUP,
-                        TaskCategory.BLOOD_FOLLOWUP,
-                        TaskCategory.DOCTOR_CALLBACK
-                    ).forEach { c ->
-                        FilterChip(selected = category == c, onClick = { category = c }, label = { Text(c.label) })
+                ClinicalIntSliderField(
+                    label = if (ar) "التنبيه الصوتي بعد" else "Alert Due In",
+                    value = dueMinutes ?: 60,
+                    onValueChange = { dueMinutes = it },
+                    range = 5..480,
+                    step = 5,
+                    isUnset = dueMinutes == null,
+                    showClearButton = true,
+                    onClear = { dueMinutes = null },
+                    valueBadgeText = { mins ->
+                        val h = mins / 60
+                        val m = mins % 60
+                        when {
+                            h == 0 -> if (ar) "$m د" else "${m}m"
+                            m == 0 -> if (ar) "$h س" else "${h}h"
+                            else -> if (ar) "${h}س ${m}د" else "${h}h ${m}m"
+                        }
                     }
-                }
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Urgent Priority", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        if (ar) "أولوية عاجلة (صوت الحالات الخطيرة)" else "Urgent Priority (Critical alert tone)",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
                     Switch(checked = isUrgent, onCheckedChange = { isUrgent = it })
                 }
             }
@@ -1924,20 +2208,22 @@ fun AddWardTaskDialog(
                 onClick = {
                     val now = System.currentTimeMillis()
                     onSave(
-                        WardTaskEntity(
+                        (existingTask ?: WardTaskEntity(
                             patientId = patientId,
                             floorNumber = floorNumber,
                             roomNumber = roomNumber,
                             title = title.trim(),
+                            createdAt = now
+                        )).copy(
+                            title = title.trim(),
                             details = details.trim(),
                             category = category,
                             isUrgent = isUrgent,
-                            dueAt = dueMinutes?.let { now + it * 60_000L },
-                            createdAt = now
+                            dueAt = dueMinutes?.let { now + it * 60_000L }
                         )
                     )
                 }
-            ) { Text("Save") }
+            ) { Text(if (isEditing) (if (ar) "حفظ التعديل" else "Update") else "Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )

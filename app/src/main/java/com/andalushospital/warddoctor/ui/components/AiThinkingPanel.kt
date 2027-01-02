@@ -487,6 +487,12 @@ fun ModelThinkingExpandableCard(
                 }
             }
 
+            if (aiState.isLoading) {
+                ExpressiveWavyLoadingBar(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+                )
+            }
+
             // Expandable Live Thinking & Step Trace Body
             AnimatedVisibility(
                 visible = expanded,

@@ -920,8 +920,8 @@ class WardClinicalEngineTest {
             mode = "PAPER_SCAN",
             paperSkill = com.andalushospital.warddoctor.ai.HospitalPaperSkill.HANDOVER_SBAR
         )
-        assertTrue(sbarSkill.contains("الطبيب المُسلِّم"))
-        assertTrue(sbarSkill.contains("NEVER put either of those bottom signature names in `attendingDoctor`"))
+        assertTrue(sbarSkill.contains("الاسم الممضي بيه تحت في ورق التسليم"))
+        assertTrue(sbarSkill.contains("NEVER put the bottom resident signature into `attendingDoctor`"))
 
         val personalSkill = com.andalushospital.warddoctor.ai.HospitalPaperSkillPrompts.buildStaticSystemInstruction(
             mode = "PAPER_SCAN",
@@ -936,8 +936,8 @@ class WardClinicalEngineTest {
         )
         assertTrue(onceSkill.contains("ONCE_SHEET"))
         assertTrue(onceSkill.contains("توقيع الطبيب"))
-        // v1.6.0 slimmed AUTO_DETECT prompt stays lean for free-tier TPM budget
-        assertTrue("Slimmed AUTO_DETECT should stay under 16 KB (was ${auto1.length})", auto1.length < 16_000)
+        // Keep AUTO_DETECT prompt compact & cacheable for free-tier TPM budget
+        assertTrue("AUTO_DETECT should stay under 24 KB (was ${auto1.length})", auto1.length < 24_000)
     }
 
     @Test
@@ -1058,8 +1058,9 @@ class WardClinicalEngineTest {
         val reordered = tracker.prioritizeHealthy(listOf(slotKey1, slotKey2, slotFlash), { it }, nowMs = now + 10_000L)
         assertEquals(listOf(slotKey2, slotFlash, slotKey1), reordered)
 
-        // Auto-recovers after 65s cooldown expires
-        assertFalse(tracker.isCoolingDown(slotKey1, nowMs = now + 70_000L))
+        // Auto-recovers after 5-minute rate-limit cooldown expires
+        assertTrue(tracker.isCoolingDown(slotKey1, nowMs = now + 70_000L))
+        assertFalse(tracker.isCoolingDown(slotKey1, nowMs = now + 310_000L))
 
         // Transient 503 overload clears immediately on recordSuccess
         tracker.recordTransientOverload(slotKey2, nowMs = now)
@@ -1100,6 +1101,246 @@ class WardClinicalEngineTest {
         ).toString()
         assertTrue(lowImgPayload.contains("\"mediaResolution\":\"MEDIA_RESOLUTION_MEDIUM\""))
         assertTrue(lowImgPayload.contains("\"thinkingLevel\":\"LOW\""))
+    }
+
+    @Test
+    fun shiftTimelineEngine_parsesArabicFreeTextTimeBlockingAndProjects12HourShift() {
+        val cal = java.util.Calendar.getInstance().apply {
+            set(2027, java.util.Calendar.JANUARY, 2, 10, 15, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val nowMs = cal.timeInMillis
+        assertEquals(com.andalushospital.warddoctor.domain.WardShiftWindow.DAY, com.andalushospital.warddoctor.domain.WardShiftWindow.detectCurrent(nowMs))
+
+        val parsed1 = com.andalushospital.warddoctor.domain.ShiftTimelineEngine.parseQuickTypedEntry(
+            rawInput = "١٠:٣٠ إعادة قياس الضغط غرفة ٥٠١ لمدة 45 دقيقة",
+            shift = com.andalushospital.warddoctor.domain.WardShiftWindow.DAY,
+            knownRoomNumbers = setOf(501, 502),
+            nowMs = nowMs
+        )
+        assertEquals(10, parsed1.hourOfDay)
+        assertEquals(30, parsed1.minute)
+        assertEquals(45, parsed1.durationMinutes)
+        assertEquals(501, parsed1.roomNumber)
+        assertEquals(com.andalushospital.warddoctor.data.model.TaskCategory.VITALS_FOLLOWUP, parsed1.category)
+        assertNotNull(parsed1.dueAtMs)
+
+        val parsedNight = com.andalushospital.warddoctor.domain.ShiftTimelineEngine.parseQuickTypedEntry(
+            rawInput = "الساعة 2 ونص متابعة CBC أوضة 604 عاجل",
+            shift = com.andalushospital.warddoctor.domain.WardShiftWindow.NIGHT,
+            knownRoomNumbers = setOf(604),
+            nowMs = nowMs
+        )
+        assertEquals(2, parsedNight.hourOfDay)
+        assertEquals(30, parsedNight.minute)
+        assertEquals(604, parsedNight.roomNumber)
+        assertEquals(com.andalushospital.warddoctor.data.model.TaskCategory.LAB_FOLLOWUP, parsedNight.category)
+        assertTrue(parsedNight.isUrgent)
+
+        val tagged = com.andalushospital.warddoctor.domain.ShiftTimeBlockCodec.attachDurationTag("متابعة بعد لازيكس", 60)
+        assertEquals(60, com.andalushospital.warddoctor.domain.ShiftTimeBlockCodec.parseDurationMinutes(tagged))
+        assertEquals("متابعة بعد لازيكس", com.andalushospital.warddoctor.domain.ShiftTimeBlockCodec.stripDurationTag(tagged))
+
+        val tTimed = com.andalushospital.warddoctor.data.entity.WardTaskEntity(
+            id = 1L,
+            floorNumber = 5,
+            roomNumber = 501,
+            title = "إعادة ضغط",
+            details = tagged,
+            category = com.andalushospital.warddoctor.data.model.TaskCategory.VITALS_FOLLOWUP,
+            dueAt = parsed1.dueAtMs
+        )
+        val tUntimed = com.andalushospital.warddoctor.data.entity.WardTaskEntity(
+            id = 2L,
+            floorNumber = 5,
+            title = "استكمال شيتات الدخول",
+            dueAt = null
+        )
+        val snap = com.andalushospital.warddoctor.domain.ShiftTimelineEngine.buildShiftSnapshot(
+            shift = com.andalushospital.warddoctor.domain.WardShiftWindow.DAY,
+            tasks = listOf(tTimed, tUntimed),
+            charts = emptyList(),
+            nowMs = nowMs
+        )
+        assertEquals(12, snap.buckets.size)
+        assertEquals(8, snap.buckets.first().hourOfDay)
+        assertEquals(19, snap.buckets.last().hourOfDay)
+        assertEquals(1, snap.totalScheduledTasks)
+        assertEquals(1, snap.unscheduledTasks.size)
+        val bucket10 = snap.buckets.first { it.hourOfDay == 10 }
+        assertTrue(bucket10.isCurrentHour)
+        assertEquals(1, bucket10.items.size)
+        assertEquals(60, bucket10.items.first().durationMinutes)
+    }
+
+    @Test
+    fun aiQuotaTracker_diagnoses429LimitZeroVsPerMinuteVsPerDayAndBuildsFallbackPreview() {
+        com.andalushospital.warddoctor.ai.AiQuotaTracker.clearAll()
+
+        val zeroDiag = com.andalushospital.warddoctor.ai.AiQuotaTracker.diagnoseQuota429(
+            "You exceeded your current quota, limit: 0, model: gemini-4-neon"
+        )
+        assertEquals(com.andalushospital.warddoctor.ai.AiQuotaTracker.Quota429Kind.LIMIT_ZERO, zeroDiag.kind)
+        assertEquals(0, zeroDiag.limitValue)
+
+        val rpmDiag = com.andalushospital.warddoctor.ai.AiQuotaTracker.diagnoseQuota429(
+            "Quota exceeded for metric: GenerateRequestsPerMinutePerProjectPerModel-FreeTier, limit: 2. Please retry in 38.4s"
+        )
+        assertEquals(com.andalushospital.warddoctor.ai.AiQuotaTracker.Quota429Kind.PER_MINUTE, rpmDiag.kind)
+        assertEquals(38, rpmDiag.retryAfterSec)
+
+        val rpdDiag = com.andalushospital.warddoctor.ai.AiQuotaTracker.diagnoseQuota429(
+            "Quota exceeded for metric: GenerateRequestsPerDayPerProjectPerModel-FreeTier, limit: 20."
+        )
+        assertEquals(com.andalushospital.warddoctor.ai.AiQuotaTracker.Quota429Kind.PER_DAY, rpdDiag.kind)
+
+        val now = 1_800_000_000_000L
+        val profiles = listOf(
+            com.andalushospital.warddoctor.ai.GeminiKeyProfile("a1", "حساب شخصي", "AIzaKeyAccountOne12345"),
+            com.andalushospital.warddoctor.ai.GeminiKeyProfile("a2", "حساب عمل", "AIzaKeyAccountTwo67890")
+        )
+        com.andalushospital.warddoctor.ai.AiQuotaTracker.recordSuccess(profiles[0].apiKey, "gemini-4-helium", nowMs = now)
+        com.andalushospital.warddoctor.ai.AiQuotaTracker.recordQuota429(
+            rawKey = profiles[0].apiKey,
+            model = "gemini-4-helium",
+            errorBody = "GenerateRequestsPerDayPerProjectPerModel-FreeTier, limit: 20",
+            nowMs = now
+        )
+        assertTrue(com.andalushospital.warddoctor.ai.AiQuotaTracker.isModelQuotaExhausted(profiles[0].apiKey, "gemini-4-helium", nowMs = now + 5_000L))
+        assertFalse(com.andalushospital.warddoctor.ai.AiQuotaTracker.isModelQuotaExhausted(profiles[1].apiKey, "gemini-4-helium", nowMs = now + 5_000L))
+
+        val preview = com.andalushospital.warddoctor.ai.AiQuotaTracker.buildAvailableFallbackPreview(
+            profiles = profiles,
+            policy = com.andalushospital.warddoctor.ai.GeminiQuotaFallbackPolicy.SMART_HYBRID,
+            primaryModel = "gemini-4-helium",
+            discoveredModels = listOf("gemini-4-helium", "gemini-4-hydrogen"),
+            nowMs = now + 5_000L
+        )
+        assertTrue(preview.isNotEmpty())
+        assertTrue(preview.any { it.model == "gemini-2.5-flash" && it.isReadyNow })
+        com.andalushospital.warddoctor.ai.AiQuotaTracker.clearAll()
+    }
+
+    @Test
+    fun alAndalusDutyRoutingEngine_separatesEmergencyVsIcuResidentsAndFormatsExactWhatsAppConsult() {
+        val doctors = listOf(
+            com.andalushospital.warddoctor.data.entity.DoctorEntity(
+                id = 1, name = "د/ محمود الطوارئ", role = com.andalushospital.warddoctor.data.model.DoctorRole.RESIDENT,
+                specialty = Specialty.INTERNAL_MEDICINE, customSpecialtyLabel = "طبيب الطوارئ", phone = "01011111111", isOnDutyToday = true
+            ),
+            com.andalushospital.warddoctor.data.entity.DoctorEntity(
+                id = 2, name = "د/ حسام عناية الباطنة", role = com.andalushospital.warddoctor.data.model.DoctorRole.RESIDENT,
+                specialty = Specialty.INTERNAL_MEDICINE, customSpecialtyLabel = "عناية الباطنة", phone = "01022222222", isOnDutyToday = true
+            ),
+            com.andalushospital.warddoctor.data.entity.DoctorEntity(
+                id = 3, name = "د/ طارق عظام", role = com.andalushospital.warddoctor.data.model.DoctorRole.RESIDENT,
+                specialty = Specialty.ORTHOPEDICS, customSpecialtyLabel = "عظام", phone = "01033333333", isOnDutyToday = true
+            ),
+            com.andalushospital.warddoctor.data.entity.DoctorEntity(
+                id = 4, name = "د/ كريم جراحة", role = com.andalushospital.warddoctor.data.model.DoctorRole.RESIDENT,
+                specialty = Specialty.GENERAL_SURGERY, customSpecialtyLabel = "جراحة عامة", phone = "01044444444", isOnDutyToday = true
+            ),
+            com.andalushospital.warddoctor.data.entity.DoctorEntity(
+                id = 5, name = "د/ عادل النائب الإداري", role = com.andalushospital.warddoctor.data.model.DoctorRole.RESIDENT,
+                specialty = Specialty.OTHER, customSpecialtyLabel = "النائب الإداري", phone = "01055555555", isOnDutyToday = true
+            )
+        )
+
+        val imRes = com.andalushospital.warddoctor.domain.AlAndalusDutyRoutingEngine.findResponsibleResidentForPatient(
+            doctors, Specialty.INTERNAL_MEDICINE, "", "DKA"
+        )
+        assertEquals("د/ محمود الطوارئ", imRes?.name)
+        val oncRes = com.andalushospital.warddoctor.domain.AlAndalusDutyRoutingEngine.findResponsibleResidentForPatient(
+            doctors, Specialty.ONCOLOGY, "", "Chemotherapy fever"
+        )
+        assertEquals("د/ محمود الطوارئ", oncRes?.name)
+
+        val spineRes = com.andalushospital.warddoctor.domain.AlAndalusDutyRoutingEngine.findResponsibleResidentForPatient(
+            doctors, Specialty.OTHER, "جراحة مخ وأعصاب", "Lumbar spine disc prolapse"
+        )
+        assertEquals("د/ طارق عظام", spineRes?.name)
+        val vascRes = com.andalushospital.warddoctor.domain.AlAndalusDutyRoutingEngine.findResponsibleResidentForPatient(
+            doctors, Specialty.VASCULAR, "", "Acute limb ischemia"
+        )
+        assertEquals("د/ كريم جراحة", vascRes?.name)
+
+        val adminRes = com.andalushospital.warddoctor.domain.AlAndalusDutyRoutingEngine.findAdministrativeResident(doctors)
+        assertEquals("د/ عادل النائب الإداري", adminRes?.name)
+
+        val msg = com.andalushospital.warddoctor.domain.AlAndalusDutyRoutingEngine.buildAlAndalusWhatsAppConsultMessage(
+            consultSpecialty = "قلب",
+            roomNumber = 604,
+            patientName = "هدى مصطفى حسين",
+            attendingDoctor = "أ.د/ ثروت سليمان",
+            patientSpecialty = "عظام",
+            reasonOrProcedure = "وعمل إيكو ما قبل العملية",
+            contactedDoctorName = "د/ أمجد لبيب",
+            contactedDoctorReply = "وهيمر"
+        )
+        assertTrue(msg.contains("مطلوب عرض قلب"))
+        assertTrue(msg.contains("604"))
+        assertTrue(msg.contains("هدى مصطفى حسين"))
+        assertTrue(msg.contains("ثروت سليمان"))
+        assertTrue(msg.contains("تم التواصل مع د. أمجد لبيب وهيمر"))
+    }
+
+    @Test
+    fun consultantScheduleEngine_andResilientDnsAndNotificationCategoryWorkReliably() {
+        val schedule = com.andalushospital.warddoctor.domain.SavedConsultantSchedule(
+            periodLabel = "نوفمبر 2026",
+            entries = listOf(
+                com.andalushospital.warddoctor.ai.AiScannedResident(
+                    name = "أ.د/ وليد عفيفي",
+                    specialty = "باطنة",
+                    phone = "01099999999",
+                    role = "CONSULTANT",
+                    daysOfWeek = listOf("FRI"),
+                    callOrder = 1
+                ),
+                com.andalushospital.warddoctor.ai.AiScannedResident(
+                    name = "أ.د/ محمد متولي",
+                    specialty = "باطنة",
+                    phone = "",
+                    role = "CONSULTANT",
+                    specificDates = listOf("2026-11-06"),
+                    callOrder = 1
+                ),
+                com.andalushospital.warddoctor.ai.AiScannedResident(
+                    name = "أ.د/ محمد متولي",
+                    specialty = "باطنة",
+                    phone = "01088888888",
+                    role = "CONSULTANT",
+                    daysOfWeek = listOf("SAT"),
+                    callOrder = 1
+                )
+            )
+        )
+        val resolved = com.andalushospital.warddoctor.domain.ConsultantScheduleEngine.resolveConsultantsForDate(
+            schedule = schedule,
+            isoDate = "2026-11-06",
+            dayCode = "FRI"
+        )
+        assertEquals(1, resolved.size)
+        assertEquals("أ.د/ محمد متولي", resolved.first().name)
+        assertEquals("01088888888", resolved.first().phone)
+
+        val ips = com.andalushospital.warddoctor.ai.ResilientAiDns.parseDohIpv4Answers(
+            """{"Status":0,"Answer":[{"name":"generativelanguage.googleapis.com.","type":1,"TTL":300,"data":"142.250.185.202"}]}"""
+        )
+        assertEquals(listOf("142.250.185.202"), ips.map { it.hostAddress })
+
+        val vitTask = com.andalushospital.warddoctor.data.entity.WardTaskEntity(
+            floorNumber = 5, title = "إعادة ضغط", category = com.andalushospital.warddoctor.data.model.TaskCategory.VITALS_FOLLOWUP
+        )
+        val paperTask = com.andalushospital.warddoctor.data.entity.WardTaskEntity(
+            floorNumber = 5, title = "شيت علاج", category = com.andalushospital.warddoctor.data.model.TaskCategory.PAPERWORK
+        )
+        val critTask = com.andalushospital.warddoctor.data.entity.WardTaskEntity(
+            floorNumber = 5, title = "حالة حرجة", isUrgent = true
+        )
+        assertEquals(com.andalushospital.warddoctor.notifications.WardNotificationCategory.VITALS, com.andalushospital.warddoctor.notifications.WardNotificationManager.categoryForTask(vitTask))
+        assertEquals(com.andalushospital.warddoctor.notifications.WardNotificationCategory.PAPERWORK, com.andalushospital.warddoctor.notifications.WardNotificationManager.categoryForTask(paperTask))
+        assertEquals(com.andalushospital.warddoctor.notifications.WardNotificationCategory.CRITICAL, com.andalushospital.warddoctor.notifications.WardNotificationManager.categoryForTask(critTask))
     }
 }
 

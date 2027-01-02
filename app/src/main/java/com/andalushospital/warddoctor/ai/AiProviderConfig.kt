@@ -77,6 +77,12 @@ enum class AiProvider(
         benefitEn = "Free or Pro via Google AI Studio — native Gemini Helium GA & Hydrogen with thinkingLevel control, 95% skill caching & automatic 503 retry.",
         presetModels = listOf(
             AiModelPreset(
+                id = "gemini-4-helium",
+                labelAr = "Gemini 4 Helium (الأكثر استقراراً وسرعة ✨)",
+                labelEn = "Gemini 4 Helium (Most Stable & Fast ✨)",
+                supportsVision = true
+            ),
+            AiModelPreset(
                 id = "gemini-helium",
                 labelAr = "Gemini Helium GA (أسرع + ذكاء Hydrogen)",
                 labelEn = "Gemini Helium GA (Fast + Hydrogen IQ)",
@@ -89,15 +95,15 @@ enum class AiProvider(
                 supportsVision = true
             ),
             AiModelPreset(
-                id = "gemini-4-helium",
-                labelAr = "Gemini 4 Helium (معاينة عالية الدقة)",
-                labelEn = "Gemini 4 Helium (High-Accuracy Preview)",
+                id = "gemini-2.5-flash",
+                labelAr = "Gemini 2.5 Flash (حصة مجانية ضخمة + سريع)",
+                labelEn = "Gemini 2.5 Flash (Huge Free Quota + Fast)",
                 supportsVision = true
             ),
             AiModelPreset(
                 id = "gemini-flash-latest",
-                labelAr = "Gemini Flash Latest (سريع ومتوازن)",
-                labelEn = "Gemini Flash Latest (Fast & Balanced)",
+                labelAr = "Gemini Flash Latest (مجاني متوازن)",
+                labelEn = "Gemini Flash Latest (Balanced Free)",
                 supportsVision = true
             )
         )
@@ -114,31 +120,31 @@ enum class AiProvider(
         keyPlaceholder = "sk-or-v1-...",
         supportsVision = true,
         supportsAudio = false,
-        benefitAr = "مفتاح مجاني واحد يفتح عشرات الموديلات المجانية (Qwen VL، Gemma 3، Nemotron) — بديل احتياطي قوي جداً.",
-        benefitEn = "One free key unlocks dozens of free vision & reasoning models (Qwen VL, Gemma 3, Nemotron) — great backup.",
+        benefitAr = "مفتاح مجاني واحد (بدون بطاقة بنكية) يفتح أقوى موديلات الرؤية والـ OCR المجانية 2027 (Nemotron 3.5 Super VL 120B و Gemma 4 31B و Auto Free).",
+        benefitEn = "One free key (no card) unlocks 2027's top free frontier vision/OCR models (Nemotron 3.5 Super VL 120B, Gemma 4 31B & Auto Free).",
         presetModels = listOf(
             AiModelPreset(
-                id = "openrouter/free",
-                labelAr = "Auto Free (يختار أسرع موديل مجاني)",
-                labelEn = "Auto Free (Picks Best Available Free)",
+                id = "nvidia/nemotron-3.5-super-vl:free",
+                labelAr = "Nemotron 3.5 Super VL 120B (أقوى OCR مجاني ★)",
+                labelEn = "Nemotron 3.5 Super VL 120B (Top Free OCR ★)",
                 supportsVision = true
             ),
             AiModelPreset(
-                id = "nvidia/nemotron-nano-12b-v2-vl:free",
-                labelAr = "Nemotron 12B VL (صور + تفكير مجاني)",
-                labelEn = "Nemotron 12B VL (Free Vision + Thinking)",
+                id = "openrouter/free",
+                labelAr = "Auto Free (يختار أسرع موديل متاح تلقائياً)",
+                labelEn = "Auto Free (Auto-Picks Best Available Free)",
+                supportsVision = true
+            ),
+            AiModelPreset(
+                id = "google/gemma-4-31b-it:free",
+                labelAr = "Gemma 4 31B (صور وعربي مجاني)",
+                labelEn = "Gemma 4 31B (Free Vision & Arabic)",
                 supportsVision = true
             ),
             AiModelPreset(
                 id = "qwen/qwen2.5-vl-72b-instruct:free",
                 labelAr = "Qwen 2.5 VL 72B (دقة عالية للورق)",
                 labelEn = "Qwen 2.5 VL 72B (High-Accuracy OCR)",
-                supportsVision = true
-            ),
-            AiModelPreset(
-                id = "google/gemma-3-27b-it:free",
-                labelAr = "Gemma 3 27B (صور ونص مجاني)",
-                labelEn = "Gemma 3 27B (Free Vision & Text)",
                 supportsVision = true
             )
         )
@@ -149,15 +155,21 @@ enum class AiProvider(
         labelAr = "Mistral (OCR مجاني)",
         labelEn = "Mistral (Free OCR)",
         defaultBaseUrl = "https://api.mistral.ai/v1",
-        defaultVisionModel = "pixtral-12b-2409",
+        defaultVisionModel = "pixtral-large-latest",
         defaultTextModel = "mistral-small-latest",
         keySignupUrl = "https://console.mistral.ai/api-keys",
         keyPlaceholder = "...",
         supportsVision = true,
         supportsAudio = false,
-        benefitAr = "خطة مجانية (Experiment) مع موديل Pixtral المتخصص في قراءة الورق الطبي والجداول بدقة عالية.",
-        benefitEn = "Free Experiment tier featuring Pixtral vision models built for accurate handwritten & printed medical sheet OCR.",
+        benefitAr = "خطة مجانية (Experiment — طلب/ثانية و500 ألف توكن/دقيقة) مع موديل Pixtral Large و Mistral Small لقراءة الورق الطبي والجداول بدقة عالية.",
+        benefitEn = "Free Experiment tier (1 req/sec, 500K TPM) with Pixtral Large & Mistral Small built for accurate medical sheet OCR.",
         presetModels = listOf(
+            AiModelPreset(
+                id = "pixtral-large-latest",
+                labelAr = "Pixtral Large (أدق OCR للورق العربي ★)",
+                labelEn = "Pixtral Large (Top Arabic OCR ★)",
+                supportsVision = true
+            ),
             AiModelPreset(
                 id = "pixtral-12b-2409",
                 labelAr = "Pixtral 12B (سريع لقراءة الورق)",
@@ -165,34 +177,47 @@ enum class AiProvider(
                 supportsVision = true
             ),
             AiModelPreset(
-                id = "pixtral-large-latest",
-                labelAr = "Pixtral Large (أدق OCR للورق)",
-                labelEn = "Pixtral Large (Highest OCR Accuracy)",
-                supportsVision = true
-            ),
-            AiModelPreset(
                 id = "mistral-small-latest",
-                labelAr = "Mistral Small (سريع للنص)",
-                labelEn = "Mistral Small (Fast Text)",
-                supportsVision = false
+                labelAr = "Mistral Small (سريع ومتوازن)",
+                labelEn = "Mistral Small (Fast & Balanced)",
+                supportsVision = true
             )
         )
     ),
     CUSTOM(
         id = "custom",
-        shortName = "Custom",
-        labelAr = "مخصص OpenAI",
-        labelEn = "Custom OpenAI",
-        defaultBaseUrl = "https://api.cerebras.ai/v1",
-        defaultVisionModel = "llama-3.3-70b",
-        defaultTextModel = "llama-3.3-70b",
-        keySignupUrl = "",
-        keyPlaceholder = "sk-...",
+        shortName = "NVIDIA / Custom",
+        labelAr = "NVIDIA NIM / مخصص",
+        labelEn = "NVIDIA NIM / Custom",
+        defaultBaseUrl = "https://integrate.api.nvidia.com/v1",
+        defaultVisionModel = "qwen/qwen4-35b-a3b",
+        defaultTextModel = "qwen/qwen4-35b-a3b",
+        keySignupUrl = "https://build.nvidia.com",
+        keyPlaceholder = "nvapi-... or sk-...",
         supportsVision = true,
         supportsAudio = false,
-        benefitAr = "أي مزوّد متوافق مع OpenAI API (مثل Cerebras أو SambaNova أو DeepSeek أو Together أو Ollama محلي).",
-        benefitEn = "Any OpenAI-compatible API endpoint (Cerebras, SambaNova, DeepSeek, Together, or local Ollama).",
-        presetModels = emptyList()
+        benefitAr = "NVIDIA NIM مجاني تماماً بدون بطاقة (~40 طلب/دقيقة على 120+ موديل مثل Qwen 4 و Gemma 4 و Nemotron VL) أو GitHub Models أو سيرفر Ollama محلي بلا حدود!",
+        benefitEn = "NVIDIA NIM 100% free (~40 RPM across 120+ open-weight VLMs like Qwen 4, Gemma 4 & Nemotron VL), GitHub Models, or unlimited local Ollama!",
+        presetModels = listOf(
+            AiModelPreset(
+                id = "qwen/qwen4-35b-a3b",
+                labelAr = "NVIDIA NIM • Qwen 4 35B VL (عربي ممتاز ★)",
+                labelEn = "NVIDIA NIM • Qwen 4 35B VL (Top Arabic ★)",
+                supportsVision = true
+            ),
+            AiModelPreset(
+                id = "google/gemma-4-31b-it",
+                labelAr = "NVIDIA NIM • Gemma 4 31B VL",
+                labelEn = "NVIDIA NIM • Gemma 4 31B VL",
+                supportsVision = true
+            ),
+            AiModelPreset(
+                id = "nvidia/nemotron-3.5-super-vl",
+                labelAr = "NVIDIA NIM • Nemotron 3.5 Super VL",
+                labelEn = "NVIDIA NIM • Nemotron 3.5 Super VL",
+                supportsVision = true
+            )
+        )
     );
 
     companion object {

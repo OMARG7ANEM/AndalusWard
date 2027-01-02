@@ -161,6 +161,57 @@ object ImagePrepHelper {
         }.getOrNull()
     }
 
+    /**
+     * Converts a single URI (either a PDF document OR an image) into crisp upright JPEG pages.
+     * Supports Al-Andalus multi-page monthly Consultant On-Call PDFs natively via Android's built-in PdfRenderer!
+     */
+    fun uriToJpegPages(
+        context: Context,
+        uri: Uri,
+        maxEdgePx: Int = 1600,
+        maxPdfPages: Int = 12
+    ): List<ByteArray> {
+        val mime = runCatching { context.contentResolver.getType(uri).orEmpty() }.getOrDefault("")
+        val isPdf = mime.contains("pdf", ignoreCase = true) ||
+            uri.toString().lowercase().endsWith(".pdf")
+        if (isPdf) {
+            return pdfUriToJpegPages(context, uri, maxEdgePx = maxEdgePx, maxPages = maxPdfPages)
+        }
+        return listOfNotNull(uriToHighClarityJpeg(context, uri, maxEdgePx = maxEdgePx))
+    }
+
+    fun pdfUriToJpegPages(
+        context: Context,
+        uri: Uri,
+        maxEdgePx: Int = 1600,
+        maxPages: Int = 12
+    ): List<ByteArray> = runCatching {
+        val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return emptyList()
+        val pages = mutableListOf<ByteArray>()
+        pfd.use { fd ->
+            android.graphics.pdf.PdfRenderer(fd).use { renderer ->
+                val count = renderer.pageCount.coerceAtMost(maxPages)
+                for (i in 0 until count) {
+                    renderer.openPage(i).use { page ->
+                        val srcW = page.width.coerceAtLeast(1)
+                        val srcH = page.height.coerceAtLeast(1)
+                        val scale = (maxEdgePx.toFloat() / maxOf(srcW, srcH).toFloat()).coerceIn(1f, 3.0f)
+                        val bmpW = (srcW * scale).toInt().coerceAtLeast(1)
+                        val bmpH = (srcH * scale).toInt().coerceAtLeast(1)
+                        val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                        bmp.eraseColor(android.graphics.Color.WHITE)
+                        page.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        val out = ByteArrayOutputStream()
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                        bmp.recycle()
+                        pages.add(out.toByteArray())
+                    }
+                }
+            }
+        }
+        pages
+    }.getOrDefault(emptyList())
+
     private fun readExifRotationDegrees(context: Context, uri: Uri): Float {
         return runCatching {
             context.contentResolver.openInputStream(uri)?.use { stream ->

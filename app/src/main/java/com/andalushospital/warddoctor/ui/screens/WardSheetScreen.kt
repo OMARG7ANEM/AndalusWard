@@ -257,6 +257,7 @@ fun WardSheetScreen(
     val statsMap by viewModel.floorStatsMap.collectAsState()
     val customOptions by viewModel.customOptions.collectAsState()
     val doctors by viewModel.doctors.collectAsState()
+    val savedConsultantSchedule by viewModel.savedConsultantSchedule.collectAsState()
     val prefs by viewModel.sessionPrefs.collectAsState()
     val thresholds = prefs.vitalThresholds
 
@@ -267,6 +268,7 @@ fun WardSheetScreen(
     var isCompactIndex by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var reportTargetChart by remember { mutableStateOf<PatientFullChart?>(null) }
+    var consultTargetChart by remember { mutableStateOf<PatientFullChart?>(null) }
     var logCallChart by remember { mutableStateOf<PatientFullChart?>(null) }
 
     val sorted = remember(charts, query) {
@@ -591,10 +593,40 @@ fun WardSheetScreen(
                 reportTargetChart = null
                 logCallChart = target
             },
+            onRequestConsult = {
+                reportTargetChart = null
+                consultTargetChart = target
+            },
             onOpenPatient = {
                 reportTargetChart = null
                 onOpenPatient(target.patient.id)
             }
+        )
+    }
+
+    consultTargetChart?.let { target ->
+        com.andalushospital.warddoctor.ui.components.PatientConsultWhatsAppSheet(
+            chart = target,
+            initialConsultSpecialty = "باطنة",
+            savedConsultantSchedule = savedConsultantSchedule,
+            doctors = doctors,
+            onToast = { viewModel.showMessage(it) },
+            onSaveConsultOrder = { spec, contactedDoc, reply, whatsappMsg ->
+                viewModel.addClinicalOrder(
+                    com.andalushospital.warddoctor.data.entity.ClinicalOrderEntity(
+                        patientId = target.patient.id,
+                        category = OrderCategory.CONSULT,
+                        title = "عرض $spec",
+                        details = whatsappMsg,
+                        urgency = com.andalushospital.warddoctor.data.model.OrderUrgency.URGENT,
+                        consultDoctorName = contactedDoc,
+                        consultCallOutcome = if (contactedDoc.isNotBlank()) "Answered — Will Visit" else "Not Called",
+                        consultAnsweredAt = if (contactedDoc.isNotBlank()) System.currentTimeMillis() else null,
+                        consultExpectedVisit = reply
+                    )
+                )
+            },
+            onDismiss = { consultTargetChart = null }
         )
     }
 
@@ -1084,6 +1116,7 @@ private fun QuickDoctorReportSheet(
     onShare: (String) -> Unit,
     onCopy: (String) -> Unit,
     onLogCall: () -> Unit,
+    onRequestConsult: () -> Unit,
     onOpenPatient: () -> Unit
 ) {
     val p = chart.patient
@@ -1168,6 +1201,19 @@ private fun QuickDoctorReportSheet(
                     Spacer(Modifier.width(6.dp))
                     Text("WhatsApp / Share")
                 }
+            }
+
+            // 1-Tap Al-Andalus Ordered Consultant Call Ladder & WhatsApp Consult Composer!
+            FilledTonalButton(
+                onClick = onRequestConsult,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.Badge, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (isAr) "طلب عرض (استشاري اليوم بالترتيب + واتساب)"
+                    else "Request Consult (Today's Call Ladder + WhatsApp)"
+                )
             }
 
             // If this doctor has multiple patients on the floor, 1-tap combined report!

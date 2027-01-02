@@ -18,7 +18,7 @@ internal object ArabicDictionary {
         a("Report", "تبليغ"); a("Quick Index", "عرض مختصر"); a("Call Doctor", "اتصال بالدكتور")
         a("WhatsApp / Share", "واتساب / مشاركة"); a("Copy", "نسخ"); a("Log Call", "تسجيل التبليغ")
         // ---- Navigation / global ----
-        a("Floor", "الدور"); a("Vitals", "العلامات"); a("To-Do", "المهام"); a("Handover", "التسليم")
+        a("Floor", "الدور"); a("Shift", "الجدول"); a("Vitals", "العلامات"); a("To-Do", "المهام"); a("Handover", "التسليم")
         a("Settings", "الإعدادات"); a("Settings & Customization", "الإعدادات والتخصيص")
         a("Ward Radar", "رادار الدور"); a("Vitals Round", "لفة العلامات الحيوية")
         a("Shift Handover", "تسليم الشيفت"); a("Back", "رجوع"); a("Done", "تم"); a("Cancel", "إلغاء")

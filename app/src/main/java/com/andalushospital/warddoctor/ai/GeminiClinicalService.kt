@@ -145,10 +145,10 @@ class GeminiClinicalService {
         raw.trim().trim('"', '\'').replace("\n", "").replace("\r", "")
 
     companion object {
-        /** High-precision Gemini 4 & Pro models (GA `gemini-helium` first — matches Hydrogen IQ with 40% fewer tokens!). */
+        /** High-precision Gemini 4 & Pro models (`gemini-4-helium` first — highest free-tier availability & 1.9s TTFT!). */
         val PREFERRED_PRO_MODELS = listOf(
-            "gemini-helium",
             "gemini-4-helium",
+            "gemini-helium",
             "gemini-4-hydrogen",
             "gemini-4-neon",
             "gemini-pro-latest",
@@ -833,24 +833,90 @@ class GeminiClinicalService {
         $rawSbar
     """.trimIndent()
 
-    internal fun buildResidentsSchedulePrompt(defaultRole: String): String {
-        val roleLabel = if (defaultRole == "CONSULTANT") {
-            "On-Call Consultants / Specialists (الاستشاريين — لطلبات العرض)"
-        } else {
-            "On-Call Residents / Registrars (جدول النواب النبطشيين)"
+    internal fun buildResidentsSchedulePrompt(
+        defaultRole: String,
+        pageIndex: Int? = null,
+        totalPages: Int? = null
+    ): String {
+        val pageNote = if (pageIndex != null && totalPages != null && totalPages > 1) {
+            "PAGE $pageIndex OF $totalPages: Extract ONLY doctors visible on THIS page. Do NOT invent rows from other pages."
+        } else ""
+
+        if (defaultRole == "CONSULTANT") {
+            return """
+                You are extracting an Egyptian hospital's (Al-Andalus Hospital — مستشفى الأندلس, Zagazig) **Monthly / Weekly On-Call Consultants Schedule (قائمة استدعاءات السادة الاستشاريين)**.
+                $pageNote
+
+                RECOGNIZE BOTH OFFICIAL AL-ANDALUS CONSULTANT SCHEDULE LAYOUTS WITH 100% PRECISION:
+                1. **LAYOUT A — Landscape 8-Column RTL Weekly Grid (`قائمة إستدعاءات السادة الاستشاريين`)**:
+                   - Reads STRICTLY RIGHT-TO-LEFT across 8 columns:
+                     * Column 1 (FAR RIGHT, colored header): **`التخصص` (Specialty)** — e.g., الجراحة (General Surgery), العظام (Orthopedics), امراض المخ والأعصاب (Neurology), جراحة المخ والأعصاب (Neurosurgery), الصدر (Pulmonology), ج القلب والصدر (Cardiothoracic Surgery), القلب (Cardiology), الأوعية الدموية (Vascular Surgery), جراحة الأطفال (Pediatric Surgery), الأطفال (Pediatrics), الكلى (Nephrology), جراحة التجميل (Plastic Surgery), جراحة المسالك (Urology), النسا والتوليد (OB/GYN), امراض الدم (Hematology), علاج أورام وطب نووي (Oncology), الأنف والأذن والوجه والفكين (ENT / Maxillofacial).
+                     * Column 2 = **`SAT` (السبت)**
+                     * Column 3 = **`SUN` (الأحد)**
+                     * Column 4 = **`MON` (الإثنين)**
+                     * Column 5 = **`TUE` (الثلاثاء)**
+                     * Column 6 = **`WED` (الأربعاء)**
+                     * Column 7 = **`THU` (الخميس)**
+                     * Column 8 (FAR LEFT) = **`FRI` (الجمعة)**
+                   - **CRITICAL CONTINUATION-PAGE RULE**: On pages 2, 3, 4, 5, 6 of the PDF, the top weekday header row (`السبت..الجمعة`) is NOT reprinted, BUT the 7 weekday columns stay in the EXACT SAME Right-to-Left order (`SAT, SUN, MON, TUE, WED, THU, FRI` from right next to the colored specialty column all the way to the far left)!
+                   - If a specialty cell contains MULTIPLE doctors (top to bottom, or separated by `ثم` / `1st call` / `استدعاء أول` / `استدعاء ثاني`), emit ONE entry per doctor with exact `callOrder` (`1`, `2`, `3`) and `daysOfWeek`!
+                   - If a doctor is listed on multiple days of the week with the SAME `specialty`, `callOrder`, and `timeWindow`, you MAY combine their days into `daysOfWeek: ["SAT","MON","THU"]` (keeping JSON compact & fast!) OR emit per-day entries.
+                   - For standalone notes below the table (e.g., `استدعاء استشاريين النفسية والعصبية`, `عروض الآلام`, `عرض الروماتيزم كل الأيام`, `التغذية العلاجية`), set `daysOfWeek: ["ALL"]`!
+                2. **LAYOUT B — Portrait Weekly + Monthly Rotation Date Table (`جدول الاستدعاءات لاستشاريين الباطنة والجهاز الهضمي والمناظير`)**:
+                   - Top table: rows are `اليوم` (`السبت`, `الأحد`, `الإثنين`, `الثلاثاء`, `الأربعاء`, `الخميس`, `الجمعة`), columns are specialties (`باطنة` -> Internal Medicine, `جهاز هضمي ومناظير` -> Gastroenterology & Endoscopy).
+                     * Extract time-split cells carefully (e.g., `9ص-9م: د أحمد الصادق` -> `timeWindow: "9ص-9م"`, `9م-9ص: أ.د محمود عاشور` -> `timeWindow: "9م-9ص"`).
+                     * When Friday says `بالتبادل`, check the bottom rotation table (`جدول استدعاءات أيام التبادل — يناير 2027`)!
+                   - Bottom rotation table (`أيام التبادل`): emit entries with exact ISO `specificDates` (convert `1/1/2027` -> `"2027-01-01"`, `8/1/2027` -> `"2027-01-08"`, `15/1/2027` -> `"2027-01-15"`, `22/1/2027` -> `"2027-01-22"`, `29/1/2027` -> `"2027-01-29"`), copying the doctor's exact phone number from the weekly table above!
+
+                CRITICAL DIGIT & NAME RULES:
+                - Keep Arabic doctor names verbatim (e.g., `د/ محمد فاروق`, `أ.د/ هاني الصادق`).
+                - **NEVER reverse phone digits!** Read Egyptian mobile numbers strictly Left-to-Right starting with `010`, `011`, `012`, `015` (11 digits, or landline `055...`). If a doctor has two numbers, join with ` / `.
+                - Convert any Eastern Arabic digits (٠١٢٣٤٥٦٧٨٩) to standard `0-9`.
+                - Set `isRecurringMonthlyOrWeekly: true` whenever weekday columns (`SAT..FRI`) or monthly rotation dates are present!
+
+                RETURN COMPACT STRICT JSON ONLY (no markdown fences):
+                {
+                  "shiftDateDetected": "string (e.g. يناير 2027 or نوفمبر 2026)",
+                  "schedulePeriodLabel": "string (e.g. جدول الاستشاريين — يناير 2027)",
+                  "isRecurringMonthlyOrWeekly": true,
+                  "notes": "string",
+                  "residents": [
+                    {
+                      "name": "د/ ...",
+                      "specialty": "Internal Medicine | General Surgery | Orthopedics | Cardiology | Neurology | Neurosurgery | Pulmonology | Cardiothoracic | Vascular | Pediatrics | Pediatric Surgery | Nephrology | Plastic Surgery | Urology | OB/GYN | Hematology | Oncology | ENT | Gastroenterology | Psychiatry | Pain Management | Rheumatology | Clinical Nutrition",
+                      "phone": "010...",
+                      "role": "CONSULTANT",
+                      "daysOfWeek": ["SAT", "MON"],
+                      "specificDates": ["2027-01-08"],
+                      "callOrder": 1,
+                      "timeWindow": "8ص-3م",
+                      "notes": "string",
+                      "confidence": "HIGH | MEDIUM | LOW_VERIFY"
+                    }
+                  ]
+                }
+            """.trimIndent()
         }
+
         return """
-            You are extracting an Egyptian hospital's daily $roleLabel schedule from the attached photo(s) (printed table, WhatsApp screenshot, or handwritten list).
-            Extract EVERY doctor row accurately — note that a single specialty often has MULTIPLE consultants listed (1st call, 2nd call, backup), so preserve ALL of them in order!
-            - Preserve full names accurately (prefix with "Dr. " or keep Arabic name clearly as written).
-            - Convert Eastern Arabic digits (٠١٢٣٤٥٦٧٨٩) to standard digits 0-9.
-            - Map each specialty clearly (Internal Medicine, General Surgery, Post-ICU, ICU, Urology, OB/GYN, Orthopedics, Cardiology, Neurology, Pulmonology, Nephrology, ENT, Pediatrics, Anesthesia, Vascular, etc. — or custom label if unique).
-            - Extract exact Egyptian phone numbers (010..., 011..., 012..., 015...) or internal extensions WITHOUT guessing digits! If any digit is blurry, set confidence = "LOW_VERIFY".
+            You are extracting an Egyptian hospital's (Al-Andalus Hospital — مستشفى الأندلس) daily On-Call Residents / Registrars (جدول النواب النبطشيين) schedule from the attached photo(s) (printed table, WhatsApp screenshot, or handwritten list).
+            $pageNote
+            Extract EVERY doctor row accurately — preserve ALL doctors in order!
+            - Preserve full names accurately (keep Arabic name verbatim, e.g., `د/ ...`).
+            - Convert Eastern Arabic digits (٠١٢٣٤٥٦٧٨٩) to standard digits 0-9. NEVER reverse phone digits!
+            - CRITICAL AL-ANDALUS HOSPITAL DEPARTMENT MAPPING RULES:
+              * `طبيب طوارئ` / `طبيب الطوارئ` -> map `specialty` to `"Internal Medicine"` and put `"طبيب الطوارئ — نائب الباطنة والأورام بالدور"` in `notes`! (At Al-Andalus, the Floor Internal Medicine & Oncology Resident is listed as `طبيب الطوارئ`!)
+              * `عناية باطنة` -> map `specialty` to `"Post-ICU"` and put `"عناية الباطنة (ليس نائب الدور)"` in `notes`! NEVER label `عناية باطنة` as `Internal Medicine`!
+              * `نائب إداري` -> map `specialty` to `"Administrative Resident"` and put `"النائب الإداري (للتصعيد عند عدم الرد)"` in `notes`!
+              * `جراحة عامة` -> `"General Surgery"`, `طبيب عظام` / `عظام` -> `"Orthopedics"`, `طبيب مسالك` -> `"Urology"`, `أنف وأذن` -> `"ENT"`, `نساء وتوليد` -> `"OB/GYN"`, `طبيب أطفال` -> `"Pediatrics"`, `عناية تخدير` -> `"Anesthesia"`, `طبيب أشعة` -> `"Radiology"`, `الدور الخامس / السادس / السابع / العاشر` -> keep floor title clearly in `specialty`!
+            - Extract exact Egyptian phone numbers (010..., 011..., 012..., 015...) WITHOUT guessing digits! If any digit is blurry, set confidence = "LOW_VERIFY".
             - Set role to "$defaultRole" unless a row clearly specifies otherwise.
 
-            RETURN STRICT JSON ONLY:
+            RETURN COMPACT STRICT JSON ONLY:
             {
               "shiftDateDetected": "string",
+              "schedulePeriodLabel": "string",
+              "isRecurringMonthlyOrWeekly": false,
               "notes": "string",
               "residents": [
                 {
@@ -876,8 +942,9 @@ class GeminiClinicalService {
     /**
      * Streams a Gemini request (text, images, or native audio) over SSE with live `includeThoughts: true`,
      * official Gemini 4/3 `thinkingLevel` control, static `systemInstruction` (for 95% implicit caching),
-     * backup API key rotation (separate free projects), health-tracker circuit breaker, TTFT watchdog +
-     * HTTP/1.1 recovery, 503 exponential-backoff retry, and automatic multi-model cascade.
+     * multi-account API key rotation + configurable Quota Fallback Policy (Next Account vs Free Flash First vs Smart Hybrid),
+     * live `AiQuotaTracker` 429 skip-in-0ms, health-tracker circuit breaker, TTFT watchdog + HTTP/1.1 recovery,
+     * 503 exponential-backoff retry, and automatic multi-model cascade including free Flash models!
      * Returns `(outputText, thinkingText, usedModel)`.
      */
     internal suspend fun streamMultimodalWithCascade(
@@ -892,6 +959,8 @@ class GeminiClinicalService {
         thinkingDepth: AiThinkingDepth = AiThinkingDepth.MEDIUM,
         availableModels: List<String> = emptyList(),
         backupApiKeys: List<String> = emptyList(),
+        accountLabels: List<String> = emptyList(),
+        quotaFallbackPolicy: GeminiQuotaFallbackPolicy = GeminiQuotaFallbackPolicy.SMART_HYBRID,
         onStepLog: ((String) -> Unit)? = null,
         onThinkingDelta: ((String) -> Unit)? = null,
         onOutputChars: ((Int) -> Unit)? = null,
@@ -922,6 +991,9 @@ class GeminiClinicalService {
             .distinct()
             .ifEmpty { listOf(sanitizeApiKey(apiKey)) }
 
+        fun labelForKey(idx: Int): String =
+            accountLabels.getOrNull(idx)?.takeIf { it.isNotBlank() } ?: "حساب #${idx + 1}"
+
         val cleanPrimary = primaryModel.trim().removePrefix("models/").ifBlank { "gemini-flash-latest" }
         var discovered = availableModels
 
@@ -929,27 +1001,91 @@ class GeminiClinicalService {
             val id: String get() = "$keyIndex|$model"
             val healthSlot: String
                 get() = AiModelHealthTracker.slotKey("gemini", AiModelHealthTracker.keyFingerprint(key), model)
+            val isCoolingOrQuotaExhausted: Boolean
+                get() = AiModelHealthTracker.isCoolingDown(healthSlot) || AiQuotaTracker.isModelQuotaExhausted(key, model)
+        }
+
+        fun ensureFreeFlashIncluded(models: List<String>): List<String> {
+            val freeFlashSafe = listOf("gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-flash-lite")
+            val combined = models.toMutableList()
+            for (f in freeFlashSafe) {
+                if (f !in combined) combined.add(f)
+            }
+            return combined
         }
 
         fun buildOrderedQueue(models: List<String>, badKeyIndices: Set<Int>, triedIds: Set<String>): MutableList<KeyModelCandidate> {
+            val expandedModels = ensureFreeFlashIncluded(models)
+            val fastWinner = AiModelHealthTracker.fastWinnerModel("gemini")
+            val primaryHeavy = isHeavyReasoningModel(cleanPrimary)
+            val promotedModels = if (fastWinner != null &&
+                fastWinner != cleanPrimary &&
+                fastWinner in expandedModels &&
+                isHeavyReasoningModel(fastWinner) == primaryHeavy
+            ) {
+                listOf(fastWinner) + expandedModels.filter { it != fastWinner }
+            } else {
+                expandedModels
+            }
+
+            val proTier = promotedModels.filter { isHeavyReasoningModel(it) }
+            val flashTier = promotedModels.filter { !isHeavyReasoningModel(it) }
             val raw = mutableListOf<KeyModelCandidate>()
-            // Try the user's chosen model across ALL keys (separate free projects!) BEFORE downgrading models!
-            for (m in models) {
-                for ((idx, k) in allKeys.withIndex()) {
-                    if (idx in badKeyIndices) continue
-                    val cand = KeyModelCandidate(m, idx, k)
-                    if (cand.id !in triedIds) raw.add(cand)
+
+            fun enqueue(model: String, idx: Int) {
+                if (idx in badKeyIndices || idx >= allKeys.size) return
+                val cand = KeyModelCandidate(model, idx, allKeys[idx])
+                if (cand.id !in triedIds && raw.none { it.id == cand.id }) raw.add(cand)
+            }
+
+            when (quotaFallbackPolicy) {
+                GeminiQuotaFallbackPolicy.FREE_FLASH_SAME_KEY_FIRST -> {
+                    // Try primary model on Account #1, then immediately try high-quota Free Flash on Account #1,
+                    // BEFORE rotating to backup accounts (so user saves backup keys until Flash is exhausted too!)
+                    for (idx in allKeys.indices) {
+                        if (primaryHeavy && proTier.isNotEmpty()) {
+                            enqueue(proTier.first(), idx)
+                        }
+                        flashTier.forEach { enqueue(it, idx) }
+                        proTier.drop(1).forEach { enqueue(it, idx) }
+                    }
+                }
+                GeminiQuotaFallbackPolicy.NEXT_ACCOUNT_FIRST -> {
+                    // Preserve top Pro reasoning models across ALL accounts first, then fallback to Flash across accounts!
+                    for (m in proTier) {
+                        for (idx in allKeys.indices) enqueue(m, idx)
+                    }
+                    for (m in flashTier) {
+                        for (idx in allKeys.indices) enqueue(m, idx)
+                    }
+                }
+                GeminiQuotaFallbackPolicy.SMART_HYBRID -> {
+                    // Best of both worlds: try top 2 Pro models across ALL accounts first, then immediately shift
+                    // to high-quota Free Flash models across all accounts (avoiding wasting 4 Pro retries on 429!)
+                    val topPro = proTier.take(2)
+                    val remainingPro = proTier.drop(2)
+                    for (m in topPro) {
+                        for (idx in allKeys.indices) enqueue(m, idx)
+                    }
+                    for (m in flashTier) {
+                        for (idx in allKeys.indices) enqueue(m, idx)
+                    }
+                    for (m in remainingPro) {
+                        for (idx in allKeys.indices) enqueue(m, idx)
+                    }
                 }
             }
-            // Move healthy (non-cooling-down) slots ahead of recently overloaded/rate-limited slots
-            return AiModelHealthTracker.prioritizeHealthy(raw, slotIdFor = { it.healthSlot }).toMutableList()
+
+            // Partition healthy / non-429-exhausted slots ahead of cooling/exhausted slots (0ms skip of dead 429s!)
+            val (cooling, healthy) = raw.partition { it.isCoolingOrQuotaExhausted }
+            return (healthy + cooling).toMutableList()
         }
 
         val triedIds = mutableSetOf<String>()
         val badKeyIndices = mutableSetOf<Int>()
-        val initialModels = buildFastCandidateChain(cleanPrimary, discovered, maxCandidates = 5)
+        val initialModels = buildFastCandidateChain(cleanPrimary, discovered, maxCandidates = 6)
         var queue = buildOrderedQueue(initialModels, badKeyIndices, triedIds)
-        val maxAttempts = (allKeys.size * 3).coerceIn(5, 10)
+        val maxAttempts = (allKeys.size * 4 + 4).coerceIn(7, 14)
         val attemptErrors = mutableListOf<String>()
         var lastError: Throwable? = null
         var attempts = 0
@@ -961,17 +1097,31 @@ class GeminiClinicalService {
             attempts++
 
             onActiveModel?.invoke(cand.model)
-            if (attempts > 1) {
-                if (cand.keyIndex > 0) {
-                    onStepLog?.invoke("تبديل تلقائي لمفتاح Gemini الاحتياطي #${cand.keyIndex + 1} (${cand.model})")
+            val acctName = labelForKey(cand.keyIndex)
+            val switchedToFlash = isHeavyReasoningModel(cleanPrimary) && !isHeavyReasoningModel(cand.model)
+            if (attempts == 1 && cand.model != cleanPrimary) {
+                if (switchedToFlash) {
+                    onStepLog?.invoke("حصة Pro ممتلئة مؤقتاً — التحويل الفوري لموديل Flash المجاني (${cand.model}) على $acctName")
                 } else {
-                    onStepLog?.invoke("تجربة موديل Gemini بديل: ${cand.model} (عمق ${thinkingDepth.apiLevel})")
+                    onStepLog?.invoke("الاتصال المباشر بالموديل الأسرع والأكثر استقراراً: ${cand.model} ($acctName)")
                 }
-            } else if (AiModelHealthTracker.isCoolingDown(cand.healthSlot)) {
-                onStepLog?.invoke("تجربة ${cand.model} (كل المسارات تحت ضغط مؤقت)")
+            } else if (attempts > 1) {
+                when {
+                    cand.keyIndex > 0 && switchedToFlash ->
+                        onStepLog?.invoke("التبديل إلى $acctName + موديل Flash المجاني (${cand.model})")
+                    cand.keyIndex > 0 ->
+                        onStepLog?.invoke("تبديل تلقائي إلى $acctName (${cand.model})")
+                    switchedToFlash ->
+                        onStepLog?.invoke("تحويل تلقائي لموديل Flash المجاني ذو الحصة الكبيرة: ${cand.model}")
+                    else ->
+                        onStepLog?.invoke("تجربة موديل Gemini بديل: ${cand.model} (عمق ${thinkingDepth.apiLevel})")
+                }
+            } else if (cand.isCoolingOrQuotaExhausted) {
+                onStepLog?.invoke("تجربة ${cand.model} ($acctName — كل المسارات تحت ضغط مؤقت)")
             }
 
             try {
+                val hasSiblings = queue.any { it.model != cand.model && !it.isCoolingOrQuotaExhausted }
                 val (out, thoughts) = executeGeminiStreamSmart(
                     apiKey = cand.key,
                     model = cand.model,
@@ -979,18 +1129,21 @@ class GeminiClinicalService {
                     parts = parts,
                     expectJson = expectJson,
                     thinkingDepth = thinkingDepth,
+                    hasSiblingAlternatives = hasSiblings,
                     onStepLog = onStepLog,
                     onThinkingDelta = onThinkingDelta,
                     onOutputChars = onOutputChars
                 )
                 AiModelHealthTracker.recordSuccess(cand.healthSlot)
+                AiQuotaTracker.recordSuccess(cand.key, cand.model)
+                AiModelHealthTracker.recordFastWinner("gemini", cand.model)
                 return@withContext Triple(out, thoughts, cand.model)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 lastError = e
                 val msg = e.message.orEmpty()
-                val keyTag = if (allKeys.size > 1) " [key#${cand.keyIndex + 1}]" else ""
+                val keyTag = if (allKeys.size > 1) " [$acctName]" else ""
                 attemptErrors.add("${cand.model}$keyTag → ${msg.take(160)}")
                 onStepLog?.invoke("تعذر ${cand.model}$keyTag: ${msg.take(120)}")
 
@@ -1002,35 +1155,44 @@ class GeminiClinicalService {
                     continue
                 }
 
+                val isLocalNetworkDrop = e is java.net.UnknownHostException ||
+                    e is java.net.ConnectException ||
+                    e is java.net.NoRouteToHostException ||
+                    msg.contains("Unable to resolve host", ignoreCase = true) ||
+                    msg.contains("Network is unreachable", ignoreCase = true)
                 val isRateLimit = msg.contains("(429)") ||
                     msg.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
                     msg.contains("quota", ignoreCase = true)
-                val isOverloadOrStall = e is TtftStallException ||
-                    e is SocketTimeoutException ||
-                    e is EOFException ||
-                    msg.contains("(503)") ||
-                    msg.contains("(500)") ||
-                    msg.contains("(502)") ||
-                    msg.contains("(504)") ||
-                    msg.contains("high demand", ignoreCase = true) ||
-                    msg.contains("overloaded", ignoreCase = true) ||
-                    msg.contains("UNAVAILABLE", ignoreCase = true)
+                val isOverloadOrStall = !isLocalNetworkDrop && (
+                    e is TtftStallException ||
+                        e is SocketTimeoutException ||
+                        e is EOFException ||
+                        msg.contains("(503)") ||
+                        msg.contains("(500)") ||
+                        msg.contains("(502)") ||
+                        msg.contains("(504)") ||
+                        msg.contains("high demand", ignoreCase = true) ||
+                        msg.contains("overloaded", ignoreCase = true) ||
+                        msg.contains("UNAVAILABLE", ignoreCase = true)
+                    )
 
+                // Never penalize a healthy Gemini model when the failure was a local phone DNS/VoWiFi drop!
                 if (isRateLimit) {
-                    val isDaily = msg.contains("per day", ignoreCase = true) ||
-                        msg.contains("RPD", ignoreCase = true) ||
-                        msg.contains("daily", ignoreCase = true)
+                    val diag = AiQuotaTracker.recordQuota429(cand.key, cand.model, errorBody = msg)
+                    val isDaily = diag.kind == AiQuotaTracker.Quota429Kind.PER_DAY ||
+                        diag.kind == AiQuotaTracker.Quota429Kind.LIMIT_ZERO
                     AiModelHealthTracker.recordRateLimit(cand.healthSlot, isDailyQuota = isDaily)
+                    onStepLog?.invoke("تفاصيل الحصة (${cand.model}$keyTag): ${diag.arabicSummary}")
                 } else if (isOverloadOrStall) {
                     AiModelHealthTracker.recordTransientOverload(cand.healthSlot)
                 }
 
-                // On first failure, live-discover the models enabled on this key once
-                if (attempts == 1 && discovered.isEmpty() && e !is java.net.UnknownHostException) {
+                // On first non-network failure, live-discover the models enabled on this key once
+                if (attempts == 1 && discovered.isEmpty() && !isLocalNetworkDrop) {
                     discovered = listAvailableModels(cand.key).getOrNull().orEmpty()
                     if (discovered.isNotEmpty()) {
-                        onStepLog?.invoke("الموديلات المتاحة على مفتاحك: ${discovered.take(5).joinToString(", ")}")
-                        val betterModels = buildFastCandidateChain(cleanPrimary, discovered, maxCandidates = 6)
+                        onStepLog?.invoke("الموديلات المتاحة على مفتاحك: ${discovered.take(6).joinToString(", ")}")
+                        val betterModels = buildFastCandidateChain(cleanPrimary, discovered, maxCandidates = 7)
                         queue = buildOrderedQueue(betterModels, badKeyIndices, triedIds)
                     }
                 }
@@ -1047,64 +1209,107 @@ class GeminiClinicalService {
         parts: JsonArray,
         expectJson: Boolean,
         thinkingDepth: AiThinkingDepth,
+        hasSiblingAlternatives: Boolean = false,
         onStepLog: ((String) -> Unit)?,
         onThinkingDelta: ((String) -> Unit)?,
         onOutputChars: ((Int) -> Unit)?
     ): Pair<String, String> {
         var stage = 0
-        var dnsRetried = false
-        var http1Retried = false
-        var useHttp1 = false
+        var networkRetries = 0
+        var http1Retried = AiNetworkStack.preferHttp1ForSession
+        var useHttp1 = AiNetworkStack.preferHttp1ForSession
         var transient503Retries = 0
+        var effectiveDepth = thinkingDepth
+        var steppedDownDepth = false
+        val max503Retries = if (hasSiblingAlternatives) 1 else 2
 
-        for (guard in 0..11) {
+        for (guard in 0..16) {
             val payload = buildStreamPayload(
                 model = model,
                 systemInstruction = systemInstruction,
                 parts = parts,
                 expectJson = expectJson,
-                thinkingDepth = thinkingDepth,
+                thinkingDepth = effectiveDepth,
                 stage = stage
             )
             try {
-                return executeGeminiStreamRequest(
+                val res = executeGeminiStreamRequest(
                     apiKey = apiKey,
                     model = model,
                     payload = payload,
-                    thinkingDepth = thinkingDepth,
+                    thinkingDepth = effectiveDepth,
                     expectJson = expectJson,
                     useHttp1 = useHttp1,
                     onThinkingDelta = onThinkingDelta,
                     onOutputChars = onOutputChars
                 )
+                if (useHttp1) {
+                    AiNetworkStack.preferHttp1ForSession = true
+                }
+                return res
             } catch (e: CancellationException) {
                 throw e
             } catch (e: java.net.UnknownHostException) {
-                if (!dnsRetried) {
-                    dnsRetried = true
-                    delay(650)
+                if (networkRetries < 3) {
+                    networkRetries++
+                    val waitMs = when (networkRetries) {
+                        1 -> 700L
+                        2 -> 1500L
+                        else -> 2500L
+                    }
+                    AiNetworkStack.evictPool(baseClient)
+                    AiNetworkStack.evictPool(http1BaseClient)
+                    onStepLog?.invoke("تذبذب DNS/الشبكة — إعادة الاتصال ($networkRetries/3) مع DoH الاحتياطي...")
+                    delay(waitMs)
                     continue
                 }
                 throw e
             } catch (e: IOException) {
                 val msg = e.message.orEmpty()
-                val shouldRetryHttp1 = !http1Retried && !useHttp1 && (
-                    e is TtftStallException ||
-                        e is EOFException ||
-                        e is ProtocolException ||
-                        e is SocketTimeoutException ||
-                        e is InterruptedIOException ||
-                        msg.contains("stream was reset", ignoreCase = true) ||
-                        msg.contains("CANCEL", ignoreCase = true) ||
-                        msg.contains("unexpected end of stream", ignoreCase = true) ||
-                        msg.contains("timeout", ignoreCase = true)
-                    )
-                if (shouldRetryHttp1) {
+                val isTransientConnect = e is java.net.ConnectException ||
+                    e is java.net.NoRouteToHostException ||
+                    e is javax.net.ssl.SSLException ||
+                    msg.contains("Connection reset", ignoreCase = true) ||
+                    msg.contains("Software caused connection abort", ignoreCase = true)
+                if (isTransientConnect && networkRetries < 3) {
+                    networkRetries++
+                    val waitMs = if (networkRetries == 1) 750L else 1600L
+                    AiNetworkStack.evictPool(baseClient)
+                    AiNetworkStack.evictPool(http1BaseClient)
+                    onStepLog?.invoke("تذبذب اتصال الشبكة — إعادة المحاولة ($networkRetries/3)...")
+                    delay(waitMs)
+                    continue
+                }
+                // Only switch HTTP/2 -> HTTP/1.1 on real transport/framing resets or Flash stalls.
+                // Never fire a duplicate HTTP/1.1 request on a heavy reasoning model (Hydrogen/Helium) TTFT stall,
+                // because that burns a 2nd Free-Tier RPM/RPD quota hit for the exact same photo!
+                val isHeavyModel = isHeavyReasoningModel(model)
+                val isTransportReset = e is EOFException ||
+                    e is ProtocolException ||
+                    msg.contains("stream was reset", ignoreCase = true) ||
+                    msg.contains("CANCEL", ignoreCase = true) ||
+                    msg.contains("unexpected end of stream", ignoreCase = true)
+                val shouldRetryHttp1 = isTransportReset ||
+                    (!isHeavyModel && (e is TtftStallException || e is SocketTimeoutException || e is InterruptedIOException))
+                if (!http1Retried && !useHttp1 && shouldRetryHttp1) {
                     http1Retried = true
                     useHttp1 = true
                     AiNetworkStack.evictPool(baseClient)
                     onStepLog?.invoke("فتح اتصال جديد مستقر (HTTP/1.1) لـ $model...")
                     delay(350)
+                    continue
+                }
+                // Only step down to LOW on the same model when no healthy sibling candidate is waiting,
+                // so a congested model fails over immediately to the responsive sibling (e.g. gemini-4-helium / Flash)!
+                if (!hasSiblingAlternatives &&
+                    (e is TtftStallException || e is SocketTimeoutException) &&
+                    effectiveDepth != AiThinkingDepth.LOW && !steppedDownDepth
+                ) {
+                    steppedDownDepth = true
+                    effectiveDepth = AiThinkingDepth.LOW
+                    AiNetworkStack.evictPool(http1BaseClient)
+                    onStepLog?.invoke("تخفيض عمق التفكير تلقائياً إلى سريع (LOW) لتسريع الاستجابة على $model...")
+                    delay(300)
                     continue
                 }
                 throw e
@@ -1121,12 +1326,11 @@ class GeminiClinicalService {
                     msg.contains("high demand", ignoreCase = true) ||
                     msg.contains("overloaded", ignoreCase = true) ||
                     msg.contains("UNAVAILABLE", ignoreCase = true)
-                // Official Google guidance: retry transient 503 high-demand spikes 2x with backoff BEFORE abandoning Helium/Hydrogen!
-                if (isTransientOverload && transient503Retries < 2) {
+                if (isTransientOverload && transient503Retries < max503Retries) {
                     transient503Retries++
-                    val waitMs = if (transient503Retries == 1) 1500L else 3200L
-                    val waitSecStr = if (transient503Retries == 1) "1.5" else "3.2"
-                    onStepLog?.invoke("ضغط لحظي (503) على $model — إعادة المحاولة ($transient503Retries/2) خلال $waitSecStr ث...")
+                    val waitMs = if (transient503Retries == 1) 1200L else 2800L
+                    val waitSecStr = if (transient503Retries == 1) "1.2" else "2.8"
+                    onStepLog?.invoke("ضغط لحظي (503) على $model — إعادة المحاولة ($transient503Retries/$max503Retries) خلال $waitSecStr ث...")
                     delay(waitMs)
                     continue
                 }
@@ -1206,11 +1410,24 @@ class GeminiClinicalService {
         val outputBuf = StringBuilder()
         val receivedFirstData = AtomicBoolean(false)
         val ttftTimedOut = AtomicBoolean(false)
-        val ttftWatchdogSec = thinkingDepth.ttftWatchdogSec
+        // Model-aware first-token wait: Hydrogen/Helium reasoning models routinely take 25–45s of silent thinking
+        // on a high-res handwritten page before emitting their first SSE byte! Never kill them prematurely at 18–26s!
+        val ttftWatchdogSec = if (isHeavyReasoningModel(cleanModel)) {
+            when (thinkingDepth) {
+                AiThinkingDepth.LOW -> 36L
+                AiThinkingDepth.MEDIUM -> 52L
+                AiThinkingDepth.HIGH -> 75L
+            }
+        } else {
+            when (thinkingDepth) {
+                AiThinkingDepth.LOW -> 20L
+                AiThinkingDepth.MEDIUM -> 28L
+                AiThinkingDepth.HIGH -> 38L
+            }
+        }
 
         suspendCancellableCoroutine { cont ->
             // First-Byte (TTFT) Watchdog: disarms ONLY once the first SSE data/thought chunk or HTTP error arrives.
-            // Prevents mobile hotspots from hanging silently for 50–185s with 0 bytes received!
             val watchdogJob = launch {
                 delay(ttftWatchdogSec * 1000L)
                 if (!receivedFirstData.get() && cont.isActive) {
@@ -1734,7 +1951,8 @@ class GeminiClinicalService {
         val intKeys = setOf(
             "roomNumber", "age", "bpSystolic", "bpDiastolic", "heartRate",
             "spo2", "respiratoryRate", "rbs", "gcs", "painScore", "dueInMinutes",
-            "obGravida", "obNvdCount", "obCsCount", "obAbortionCount"
+            "obGravida", "obNvdCount", "obCsCount", "obAbortionCount",
+            "confidencePercent", "callOrder"
         )
         val floatKeys = setOf("oxygenLiters", "temperature")
         val boolKeys = setOf(
@@ -1742,18 +1960,23 @@ class GeminiClinicalService {
             "obLiquorLeak", "obVaginalBleeding", "obAbdominalPain", "isSurgicalCase",
             "admissionSheetWritten", "consentSigned", "initialDrugSheetWritten",
             "vitalsChartUpdated", "postOpDrugSheetDone", "dischargeSummaryReady",
-            "overwriteExistingFields", "isUrgent", "isCritical"
+            "overwriteExistingFields", "isUrgent", "isCritical",
+            "isCancellation", "isRecurringMonthlyOrWeekly"
         )
         val listKeys = setOf(
             "globalWarnings", "roomUpdates", "vitalsList", "medications", "orders", "events", "tasks",
-            "medicationsToStop", "medicationEdits", "orderUpdates", "completeTasksMatching", "residents"
+            "medicationsToStop", "medicationEdits", "orderUpdates", "completeTasksMatching", "residents",
+            "correctionsMade", "needsDoctorCheck", "daysOfWeek", "specificDates"
         )
         val nonNullStringKeys = setOf(
             "sourceMode", "transcriptOrOcrSummary", "roomNumberRaw", "confidence",
             "sheetType", "drugName", "dose", "route", "frequency", "indication", "orderedBy", "verbatimText",
             "category", "title", "details", "urgency", "resultSummary",
             "eventType", "severity", "contactedPerson", "contactMode", "doctorResponse",
-            "drugNameMatch", "orderTitleMatch", "name", "specialty", "phone", "role", "notes", "shiftDateDetected"
+            "drugNameMatch", "orderTitleMatch", "name", "specialty", "phone", "role", "notes", "shiftDateDetected",
+            "schedulePeriodLabel", "timeWindow",
+            "consultSpecialty", "patientSpecialty", "reasonOrProcedure", "contactedDoctorName",
+            "contactedDoctorReply", "whatsappMessage", "cancellationReason", "verifiedSummaryAr"
         )
         val nullableStringKeys = setOf(
             "patientName", "gender", "mrn", "specialty", "attendingDoctor", "attendingDoctorPhone",
@@ -1766,7 +1989,7 @@ class GeminiClinicalService {
             "returnedFromOrTime", "oxygenSupport", "avpu", "urineOutputNote", "recordedTime",
             "givenTime", "orderedTime", "startedTime", "endedTime", "eventTime", "endTime",
             "warningNote", "newDose", "newRoute", "newFrequency", "note", "newStatus",
-            "consultDoctorName", "consultCallOutcome", "consultExpectedVisit"
+            "consultDoctorName", "consultCallOutcome", "consultExpectedVisit", "assistantReply"
         )
 
         return when (elem) {

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Schedule
@@ -74,7 +75,7 @@ private data class TodoPreset(
  * Brings together everything needed RIGHT NOW for this patient so the ward doctor never feels lost:
  * 1) Quick 1-glance Vitals + Bedside Actions (+ Vitals, + Event, + Call Dr)
  * 2) Auto-detected hospital paper items not yet written (1-tap "On Paper ✓")
- * 3) Patient's open To-Do list (synced 1:1 with global Ward Radar)
+ * 3) Patient's open To-Do list (synced 1:1 with global Ward Radar, 1-tap Edit on every item!)
  * 4) Compact 4-category 1-tap quick-add (Sheet / Order / Follow-Up / Report) + Custom Reminder
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -83,6 +84,7 @@ fun PatientTodoTab(
     chart: PatientFullChart,
     onAddTask: (WardTaskEntity) -> Unit,
     onToggleTask: (WardTaskEntity) -> Unit,
+    onEditTask: (WardTaskEntity) -> Unit,
     onSnoozeTask: (WardTaskEntity, Int) -> Unit,
     onDeleteTask: (WardTaskEntity) -> Unit,
     onToggleMedPaper: (MedicationEntity) -> Unit,
@@ -405,6 +407,7 @@ fun PatientTodoTab(
                 task = task,
                 overdue = overdue,
                 onToggle = onToggleTask,
+                onEdit = onEditTask,
                 onSnooze = onSnoozeTask,
                 onDelete = onDeleteTask
             )
@@ -470,6 +473,7 @@ fun PatientTodoTab(
                     task = task,
                     overdue = false,
                     onToggle = onToggleTask,
+                    onEdit = onEditTask,
                     onSnooze = onSnoozeTask,
                     onDelete = onDeleteTask
                 )
@@ -519,11 +523,13 @@ private fun PatientTodoRow(
     task: WardTaskEntity,
     overdue: Boolean,
     onToggle: (WardTaskEntity) -> Unit,
+    onEdit: (WardTaskEntity) -> Unit,
     onSnooze: (WardTaskEntity, Int) -> Unit,
     onDelete: (WardTaskEntity) -> Unit
 ) {
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     Card(
+        onClick = { onEdit(task) },
         colors = CardDefaults.cardColors(
             containerColor = when {
                 task.isCompleted -> MaterialTheme.colorScheme.surfaceContainerLow
@@ -597,8 +603,18 @@ private fun PatientTodoRow(
                     }
                 }
             }
-            IconButton(onClick = { onDelete(task) }, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Rounded.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp))
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                IconButton(onClick = { onEdit(task) }, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        Icons.Rounded.Edit,
+                        contentDescription = "Edit Task",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(onClick = { onDelete(task) }, modifier = Modifier.size(44.dp)) {
+                    Icon(Icons.Rounded.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp))
+                }
             }
         }
     }

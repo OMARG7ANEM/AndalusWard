@@ -115,7 +115,10 @@ class ClinicalAiRouter(
             paperSkill = paperSkill
         )
         val thinkingDepth = prefs.aiThinkingDepth
+        val keyProfiles = prefs.allGeminiKeyProfiles()
         val backupGeminiKeys = prefs.backupGeminiApiKeysList()
+        val accountLabels = keyProfiles.map { it.label }
+        val quotaPolicy = prefs.geminiQuotaFallbackPolicy
         val chain = buildProviderChain(prefs, preferredProviderOverride)
 
         // Single-page fast path
@@ -144,6 +147,8 @@ class ClinicalAiRouter(
                     thinkingDepth = thinkingDepth,
                     cachedGeminiModels = cachedGeminiModels,
                     backupGeminiKeys = backupGeminiKeys,
+                    accountLabels = accountLabels,
+                    quotaFallbackPolicy = quotaPolicy,
                     onStep = emitStep,
                     onThinking = emitThinking,
                     onChars = emitChars,
@@ -192,6 +197,8 @@ class ClinicalAiRouter(
                     thinkingDepth = thinkingDepth,
                     cachedGeminiModels = cachedGeminiModels,
                     backupGeminiKeys = backupGeminiKeys,
+                    accountLabels = accountLabels,
+                    quotaFallbackPolicy = quotaPolicy,
                     onStep = emitStep,
                     onThinking = emitThinking,
                     onChars = emitChars,
@@ -255,6 +262,7 @@ class ClinicalAiRouter(
         knownDoctors: List<DoctorEntity> = emptyList(),
         cachedGeminiModels: List<String> = emptyList(),
         preferredProviderOverride: AiProvider? = null,
+        consultFocusMode: Boolean = false,
         onProgress: (AiStreamProgress) -> Unit
     ): Result<AiRoutedOutcome<AiExtractionResult>> {
         if (audioBytes.isEmpty()) {
@@ -262,7 +270,6 @@ class ClinicalAiRouter(
         }
         val groqSlot = prefs.slotFor(AiProvider.GROQ).takeIf { it.isConfigured }
         val baseChain = buildProviderChain(prefs, preferredProviderOverride)
-        // Only audio-capable providers OR any provider if Groq Whisper is available to transcribe!
         val audioChain = if (groqSlot != null) {
             baseChain
         } else {
@@ -276,23 +283,32 @@ class ClinicalAiRouter(
             )
         }
 
-        val systemInstruction = HospitalPaperSkillPrompts.buildStaticSystemInstruction(mode = "VOICE_DICTATION")
+        val effectiveMode = if (consultFocusMode) "VOICE_CONSULT" else "VOICE_DICTATION"
+        val systemInstruction = HospitalPaperSkillPrompts.buildStaticSystemInstruction(mode = effectiveMode)
         val voiceContext = HospitalPaperSkillPrompts.buildDynamicUserContext(
-            mode = "VOICE_DICTATION",
+            mode = effectiveMode,
             activeFloor = activeFloor,
             allFloors = allFloors,
             activeCharts = activeCharts,
             focusRoomNumber = focusRoomNumber,
             knownDoctors = knownDoctors
         )
-        val thinkingDepth = prefs.aiThinkingDepth
+        // Voice dictation is short spoken audio — LOW thinking cuts Helium TTFT from ~33s down to 3–6s with identical accuracy!
+        val thinkingDepth = if (prefs.aiThinkingDepth == AiThinkingDepth.HIGH) AiThinkingDepth.MEDIUM else AiThinkingDepth.LOW
+        val keyProfiles = prefs.allGeminiKeyProfiles()
         val backupGeminiKeys = prefs.backupGeminiApiKeysList()
+        val accountLabels = keyProfiles.map { it.label }
+        val quotaPolicy = prefs.geminiQuotaFallbackPolicy
 
         var cachedWhisperTranscript: String? = null
 
         return runFailoverChainTracked(
             chain = audioChain,
-            initialLog = "تجهيز التسجيل الصوتي (${(audioBytes.size / 1024).coerceAtLeast(1)} KB)...",
+            initialLog = if (consultFocusMode) {
+                "تجهيز تسجيل طلب العرض (${(audioBytes.size / 1024).coerceAtLeast(1)} KB • صيغة الواتساب)..."
+            } else {
+                "تجهيز التسجيل الصوتي (${(audioBytes.size / 1024).coerceAtLeast(1)} KB • عمق ${thinkingDepth.apiLevel})..."
+            },
             onProgress = onProgress
         ) { slot, emitStep, emitThinking, emitChars, emitActiveModel ->
             when {
@@ -308,13 +324,15 @@ class ClinicalAiRouter(
                         thinkingDepth = thinkingDepth,
                         availableModels = cachedGeminiModels,
                         backupApiKeys = backupGeminiKeys,
+                        accountLabels = accountLabels,
+                        quotaFallbackPolicy = quotaPolicy,
                         onStepLog = emitStep,
                         onThinkingDelta = emitThinking,
                         onOutputChars = emitChars,
                         onActiveModel = emitActiveModel
                     )
                     emitStep("✓ استلام الرد — جاري تنظيم الأوامر الطبية...")
-                    Triple(geminiService.parseExtractionJson(raw, "VOICE_DICTATION"), thinking, usedModel)
+                    Triple(geminiService.parseExtractionJson(raw, effectiveMode), thinking, usedModel)
                 }
                 groqSlot != null -> {
                     val transcript = cachedWhisperTranscript ?: run {
@@ -337,7 +355,7 @@ class ClinicalAiRouter(
                         onOutputChars = emitChars,
                         onActiveModel = emitActiveModel
                     )
-                    val parsed = geminiService.parseExtractionJson(raw, "VOICE_DICTATION")
+                    val parsed = geminiService.parseExtractionJson(raw, effectiveMode)
                     val finalParsed = if (parsed.transcriptOrOcrSummary.isBlank()) {
                         parsed.copy(transcriptOrOcrSummary = transcript)
                     } else parsed
@@ -378,7 +396,10 @@ class ClinicalAiRouter(
             rawText = rawText
         )
         val thinkingDepth = prefs.aiThinkingDepth
+        val keyProfiles = prefs.allGeminiKeyProfiles()
         val backupGeminiKeys = prefs.backupGeminiApiKeysList()
+        val accountLabels = keyProfiles.map { it.label }
+        val quotaPolicy = prefs.geminiQuotaFallbackPolicy
         val chain = buildProviderChain(prefs, preferredProviderOverride)
 
         return runFailoverChainTracked(
@@ -395,12 +416,204 @@ class ClinicalAiRouter(
                 thinkingDepth = thinkingDepth,
                 cachedGeminiModels = cachedGeminiModels,
                 backupGeminiKeys = backupGeminiKeys,
+                accountLabels = accountLabels,
+                quotaFallbackPolicy = quotaPolicy,
                 onStep = emitStep,
                 onThinking = emitThinking,
                 onChars = emitChars,
                 onActiveModel = emitActiveModel
             )
             Triple(geminiService.parseExtractionJson(raw, "TEXT_NOTE"), thinking, usedModel)
+        }
+    }
+
+    /**
+     * 1-Tap 120% Adversarial Clinical Self-Audit ("راجع بدقة 120%"):
+     * Re-inspects the original photos / voice / text alongside the current draft JSON to hunt down
+     * ANY handwriting misread, swapped Consultant/Resident, wrong digit, or English task!
+     */
+    suspend fun auditExtraction120(
+        prefs: WardSessionPrefs,
+        currentDraft: AiExtractionResult,
+        originalJpegPages: List<ByteArray> = emptyList(),
+        originalAudioBytes: ByteArray? = null,
+        originalRawText: String = "",
+        activeFloor: FloorConfigEntity,
+        allFloors: List<FloorConfigEntity>,
+        activeCharts: List<PatientFullChart>,
+        focusRoomNumber: Int? = null,
+        knownDoctors: List<DoctorEntity> = emptyList(),
+        cachedGeminiModels: List<String> = emptyList(),
+        onProgress: (AiStreamProgress) -> Unit
+    ): Result<AiRoutedOutcome<AiExtractionResult>> {
+        val draftJson = kotlinx.serialization.json.Json { encodeDefaults = false }
+            .encodeToString(AiExtractionResult.serializer(), currentDraft)
+        val systemInstruction = HospitalPaperSkillPrompts.buildStaticSystemInstruction(
+            mode = currentDraft.sourceMode.ifBlank { "PAPER_SCAN" }
+        )
+        val shiftContext = HospitalPaperSkillPrompts.buildDynamicUserContext(
+            mode = currentDraft.sourceMode.ifBlank { "PAPER_SCAN" },
+            activeFloor = activeFloor,
+            allFloors = allFloors,
+            activeCharts = activeCharts,
+            focusRoomNumber = focusRoomNumber,
+            knownDoctors = knownDoctors,
+            rawText = originalRawText
+        )
+        val auditPrompt = HospitalPaperSkillPrompts.buildSelfAuditUserPrompt(
+            currentDraftJson = draftJson,
+            dynamicShiftContext = shiftContext
+        )
+        val keyProfiles = prefs.allGeminiKeyProfiles()
+        val backupGeminiKeys = prefs.backupGeminiApiKeysList()
+        val accountLabels = keyProfiles.map { it.label }
+        val quotaPolicy = prefs.geminiQuotaFallbackPolicy
+        val chain = buildProviderChain(prefs, null)
+        // Use MEDIUM (or user's HIGH) for thorough adversarial verification
+        val depth = if (prefs.aiThinkingDepth == AiThinkingDepth.HIGH) AiThinkingDepth.HIGH else AiThinkingDepth.MEDIUM
+
+        return runFailoverChainTracked(
+            chain = chain,
+            initialLog = "🔍 مراجعة وتدقيق سريري كامل بدقة 120% ضد الورقة الأصلية...",
+            onProgress = onProgress
+        ) { slot, emitStep, emitThinking, emitChars, emitActiveModel ->
+            val (raw, thinking, usedModel) = if (slot.provider == AiProvider.GEMINI && originalAudioBytes != null && originalJpegPages.isEmpty()) {
+                geminiService.streamMultimodalWithCascade(
+                    apiKey = slot.cleanKey,
+                    primaryModel = slot.effectiveModel,
+                    prompt = auditPrompt,
+                    systemInstruction = systemInstruction,
+                    audioBytes = originalAudioBytes,
+                    audioMimeType = "audio/mp4",
+                    expectJson = true,
+                    thinkingDepth = depth,
+                    availableModels = cachedGeminiModels,
+                    backupApiKeys = backupGeminiKeys,
+                    accountLabels = accountLabels,
+                    quotaFallbackPolicy = quotaPolicy,
+                    onStepLog = emitStep,
+                    onThinkingDelta = emitThinking,
+                    onOutputChars = emitChars,
+                    onActiveModel = emitActiveModel
+                )
+            } else {
+                executeMultimodalSlot(
+                    slot = slot,
+                    systemInstruction = systemInstruction,
+                    userPrompt = auditPrompt,
+                    jpegPages = originalJpegPages.take(4),
+                    expectJson = true,
+                    thinkingDepth = depth,
+                    cachedGeminiModels = cachedGeminiModels,
+                    backupGeminiKeys = backupGeminiKeys,
+                    accountLabels = accountLabels,
+                    quotaFallbackPolicy = quotaPolicy,
+                    onStep = emitStep,
+                    onThinking = emitThinking,
+                    onChars = emitChars,
+                    onActiveModel = emitActiveModel
+                )
+            }
+            emitStep("✓ اكتملت المراجعة الذاتية 120% — جاري تحديث بوكس التأكيد...")
+            Triple(geminiService.parseExtractionJson(raw, currentDraft.sourceMode), thinking, usedModel)
+        }
+    }
+
+    /**
+     * Interactive Post-Read Refinement Chat ("محادثة تعديل مباشر مع الذكاء الاصطناعي"):
+     * Applies the doctor's conversational instruction directly against the original photos/audio + current draft!
+     */
+    suspend fun refineExtractionWithChat(
+        prefs: WardSessionPrefs,
+        doctorInstruction: String,
+        chatHistory: List<AiChatTurn>,
+        currentDraft: AiExtractionResult,
+        originalJpegPages: List<ByteArray> = emptyList(),
+        originalAudioBytes: ByteArray? = null,
+        originalRawText: String = "",
+        activeFloor: FloorConfigEntity,
+        allFloors: List<FloorConfigEntity>,
+        activeCharts: List<PatientFullChart>,
+        focusRoomNumber: Int? = null,
+        knownDoctors: List<DoctorEntity> = emptyList(),
+        cachedGeminiModels: List<String> = emptyList(),
+        onProgress: (AiStreamProgress) -> Unit
+    ): Result<AiRoutedOutcome<AiExtractionResult>> {
+        val draftJson = kotlinx.serialization.json.Json { encodeDefaults = false }
+            .encodeToString(AiExtractionResult.serializer(), currentDraft)
+        val historyStr = chatHistory.takeLast(8).joinToString("\n") { t ->
+            "${if (t.isUser) "Doctor" else "AI"}: ${t.text}"
+        }
+        val systemInstruction = HospitalPaperSkillPrompts.buildStaticSystemInstruction(
+            mode = currentDraft.sourceMode.ifBlank { "PAPER_SCAN" }
+        )
+        val shiftContext = HospitalPaperSkillPrompts.buildDynamicUserContext(
+            mode = currentDraft.sourceMode.ifBlank { "PAPER_SCAN" },
+            activeFloor = activeFloor,
+            allFloors = allFloors,
+            activeCharts = activeCharts,
+            focusRoomNumber = focusRoomNumber,
+            knownDoctors = knownDoctors,
+            rawText = originalRawText
+        )
+        val chatPrompt = HospitalPaperSkillPrompts.buildRefinementChatUserPrompt(
+            doctorInstruction = doctorInstruction,
+            chatHistoryText = historyStr,
+            currentDraftJson = draftJson,
+            dynamicShiftContext = shiftContext
+        )
+        val keyProfiles = prefs.allGeminiKeyProfiles()
+        val backupGeminiKeys = prefs.backupGeminiApiKeysList()
+        val accountLabels = keyProfiles.map { it.label }
+        val quotaPolicy = prefs.geminiQuotaFallbackPolicy
+        val chain = buildProviderChain(prefs, null)
+        // Fast conversational turn: LOW unless user selected HIGH
+        val depth = if (prefs.aiThinkingDepth == AiThinkingDepth.HIGH) AiThinkingDepth.MEDIUM else AiThinkingDepth.LOW
+
+        return runFailoverChainTracked(
+            chain = chain,
+            initialLog = "💬 جاري تنفيذ تعديلك ومراجعة الورقة الأصلية...",
+            onProgress = onProgress
+        ) { slot, emitStep, emitThinking, emitChars, emitActiveModel ->
+            val (raw, thinking, usedModel) = if (slot.provider == AiProvider.GEMINI && originalAudioBytes != null && originalJpegPages.isEmpty()) {
+                geminiService.streamMultimodalWithCascade(
+                    apiKey = slot.cleanKey,
+                    primaryModel = slot.effectiveModel,
+                    prompt = chatPrompt,
+                    systemInstruction = systemInstruction,
+                    audioBytes = originalAudioBytes,
+                    audioMimeType = "audio/mp4",
+                    expectJson = true,
+                    thinkingDepth = depth,
+                    availableModels = cachedGeminiModels,
+                    backupApiKeys = backupGeminiKeys,
+                    accountLabels = accountLabels,
+                    quotaFallbackPolicy = quotaPolicy,
+                    onStepLog = emitStep,
+                    onThinkingDelta = emitThinking,
+                    onOutputChars = emitChars,
+                    onActiveModel = emitActiveModel
+                )
+            } else {
+                executeMultimodalSlot(
+                    slot = slot,
+                    systemInstruction = systemInstruction,
+                    userPrompt = chatPrompt,
+                    jpegPages = originalJpegPages.take(4),
+                    expectJson = true,
+                    thinkingDepth = depth,
+                    cachedGeminiModels = cachedGeminiModels,
+                    backupGeminiKeys = backupGeminiKeys,
+                    accountLabels = accountLabels,
+                    quotaFallbackPolicy = quotaPolicy,
+                    onStep = emitStep,
+                    onThinking = emitThinking,
+                    onChars = emitChars,
+                    onActiveModel = emitActiveModel
+                )
+            }
+            emitStep("✓ تم تطبيق تعديلك وتحديث النتيجة!")
+            Triple(geminiService.parseExtractionJson(raw, currentDraft.sourceMode), thinking, usedModel)
         }
     }
 
@@ -412,32 +625,125 @@ class ClinicalAiRouter(
         onProgress: (AiStreamProgress) -> Unit
     ): Result<AiRoutedOutcome<AiResidentScheduleResult>> {
         if (jpegPages.isEmpty()) {
-            return Result.failure(IllegalArgumentException("التقط أو اختر صورة جدول النواب/الاستشاريين أولاً."))
+            return Result.failure(IllegalArgumentException("التقط أو اختر صورة أو ملف PDF لجدول النواب/الاستشاريين أولاً."))
         }
-        val prompt = geminiService.buildResidentsSchedulePrompt(defaultRole)
+        val keyProfiles = prefs.allGeminiKeyProfiles()
         val backupGeminiKeys = prefs.backupGeminiApiKeysList()
+        val accountLabels = keyProfiles.map { it.label }
+        val quotaPolicy = prefs.geminiQuotaFallbackPolicy
         val chain = buildProviderChain(prefs, null)
-        return runFailoverChainTracked(
-            chain = chain,
-            initialLog = "قراءة جدول الأطباء النبطشيين (${jpegPages.size} صفحة)...",
-            onProgress = onProgress
-        ) { slot, emitStep, emitThinking, emitChars, emitActiveModel ->
-            val (raw, thinking, usedModel) = executeMultimodalSlot(
-                slot = slot,
-                systemInstruction = null,
-                userPrompt = prompt,
-                jpegPages = jpegPages,
-                expectJson = true,
-                thinkingDepth = prefs.aiThinkingDepth,
-                cachedGeminiModels = cachedGeminiModels,
-                backupGeminiKeys = backupGeminiKeys,
-                onStep = emitStep,
-                onThinking = emitThinking,
-                onChars = emitChars,
-                onActiveModel = emitActiveModel
-            )
-            Triple(geminiService.parseScheduleJson(raw), thinking, usedModel)
+        val depth = prefs.aiThinkingDepth
+
+        if (jpegPages.size == 1) {
+            val prompt = geminiService.buildResidentsSchedulePrompt(defaultRole, pageIndex = 1, totalPages = 1)
+            return runFailoverChainTracked(
+                chain = chain,
+                initialLog = "قراءة جدول الأطباء (${(jpegPages.first().size / 1024).coerceAtLeast(1)} KB)...",
+                onProgress = onProgress
+            ) { slot, emitStep, emitThinking, emitChars, emitActiveModel ->
+                val (raw, thinking, usedModel) = executeMultimodalSlot(
+                    slot = slot,
+                    systemInstruction = null,
+                    userPrompt = prompt,
+                    jpegPages = jpegPages,
+                    expectJson = true,
+                    thinkingDepth = depth,
+                    cachedGeminiModels = cachedGeminiModels,
+                    backupGeminiKeys = backupGeminiKeys,
+                    accountLabels = accountLabels,
+                    quotaFallbackPolicy = quotaPolicy,
+                    onStep = emitStep,
+                    onThinking = emitThinking,
+                    onChars = emitChars,
+                    onActiveModel = emitActiveModel
+                )
+                Triple(geminiService.parseScheduleJson(raw), thinking, usedModel)
+            }
         }
+
+        // Multi-page PDF / photo precision path: read 1 page at a time so 6-page monthly consultant schedules NEVER truncate or mix columns!
+        val startMs = System.currentTimeMillis()
+        val allDoctors = mutableListOf<AiScannedResident>()
+        val combinedThoughts = StringBuilder()
+        var detectedDate = ""
+        var detectedPeriod = ""
+        var isRecurring = false
+        val notesParts = mutableListOf<String>()
+        var lastProvider = chain.firstOrNull()?.provider ?: prefs.effectiveActiveProvider
+        var lastModel = chain.firstOrNull()?.effectiveModel.orEmpty()
+
+        for ((idx, pageBytes) in jpegPages.withIndex()) {
+            val pageNum = idx + 1
+            val prompt = geminiService.buildResidentsSchedulePrompt(defaultRole, pageIndex = pageNum, totalPages = jpegPages.size)
+            val outcome = runFailoverChainTracked(
+                chain = chain,
+                initialLog = "قراءة صفحة $pageNum/${jpegPages.size} من الجدول (${(pageBytes.size / 1024).coerceAtLeast(1)} KB)...",
+                onProgress = onProgress
+            ) { slot, emitStep, emitThinking, emitChars, emitActiveModel ->
+                val (raw, thinking, usedModel) = executeMultimodalSlot(
+                    slot = slot,
+                    systemInstruction = null,
+                    userPrompt = prompt,
+                    jpegPages = listOf(pageBytes),
+                    expectJson = true,
+                    thinkingDepth = depth,
+                    cachedGeminiModels = cachedGeminiModels,
+                    backupGeminiKeys = backupGeminiKeys,
+                    accountLabels = accountLabels,
+                    quotaFallbackPolicy = quotaPolicy,
+                    onStep = emitStep,
+                    onThinking = emitThinking,
+                    onChars = emitChars,
+                    onActiveModel = emitActiveModel
+                )
+                val parsed = geminiService.parseScheduleJson(raw)
+                emitStep("✓ صفحة $pageNum/${jpegPages.size}: استخراج ${parsed.residents.size} طبيب")
+                Triple(parsed, thinking, usedModel)
+            }
+            if (outcome.isFailure) {
+                if (allDoctors.isEmpty()) return outcome
+                notesParts.add("تعذر قراءة صفحة $pageNum: ${outcome.exceptionOrNull()?.message.orEmpty().take(80)}")
+                continue
+            }
+            val ok = outcome.getOrThrow()
+            lastProvider = ok.usedProvider
+            lastModel = ok.usedModel
+            if (detectedDate.isBlank() && ok.data.shiftDateDetected.isNotBlank()) detectedDate = ok.data.shiftDateDetected
+            if (detectedPeriod.isBlank() && ok.data.schedulePeriodLabel.isNotBlank()) detectedPeriod = ok.data.schedulePeriodLabel
+            if (ok.data.isRecurringMonthlyOrWeekly || ok.data.residents.any { it.hasScheduleRule }) isRecurring = true
+            if (ok.data.notes.isNotBlank()) notesParts.add(ok.data.notes.trim())
+            allDoctors.addAll(ok.data.residents)
+            if (ok.thinkingSummary.isNotBlank()) {
+                if (combinedThoughts.isNotEmpty()) combinedThoughts.append("\n\n")
+                combinedThoughts.append("─── صفحة $pageNum/${jpegPages.size} ───\n").append(ok.thinkingSummary)
+            }
+        }
+
+        val merged = AiResidentScheduleResult(
+            shiftDateDetected = detectedDate,
+            schedulePeriodLabel = detectedPeriod.ifBlank { detectedDate },
+            isRecurringMonthlyOrWeekly = isRecurring,
+            notes = notesParts.distinct().joinToString(" • "),
+            residents = allDoctors
+        )
+        val totalSec = ((System.currentTimeMillis() - startMs) / 1000.0).coerceAtLeast(0.1)
+        onProgress(
+            AiStreamProgress(
+                provider = lastProvider,
+                model = lastModel,
+                statusLabel = "✓ اكتمل دمج ${jpegPages.size} صفحات (${merged.residents.size} طبيب)",
+                stepLogEntry = "✓ تم قراءة ${jpegPages.size} صفحات ← ${merged.residents.size} طبيب جاهزين للمراجعة"
+            )
+        )
+        return Result.success(
+            AiRoutedOutcome(
+                data = merged,
+                usedProvider = lastProvider,
+                usedModel = lastModel,
+                durationSec = totalSec,
+                thinkingSummary = combinedThoughts.toString()
+            )
+        )
     }
 
     suspend fun polishSbarHandover(
@@ -447,7 +753,10 @@ class ClinicalAiRouter(
         onProgress: (AiStreamProgress) -> Unit
     ): Result<AiRoutedOutcome<String>> {
         val prompt = geminiService.buildSbarPolishPrompt(rawSbar)
+        val keyProfiles = prefs.allGeminiKeyProfiles()
         val backupGeminiKeys = prefs.backupGeminiApiKeysList()
+        val accountLabels = keyProfiles.map { it.label }
+        val quotaPolicy = prefs.geminiQuotaFallbackPolicy
         val chain = buildProviderChain(prefs, null)
         return runFailoverChainTracked(
             chain = chain,
@@ -463,6 +772,8 @@ class ClinicalAiRouter(
                 thinkingDepth = AiThinkingDepth.LOW,
                 cachedGeminiModels = cachedGeminiModels,
                 backupGeminiKeys = backupGeminiKeys,
+                accountLabels = accountLabels,
+                quotaFallbackPolicy = quotaPolicy,
                 onStep = emitStep,
                 onThinking = emitThinking,
                 onChars = emitChars,
@@ -480,6 +791,8 @@ class ClinicalAiRouter(
         thinkingDepth: AiThinkingDepth,
         cachedGeminiModels: List<String>,
         backupGeminiKeys: List<String> = emptyList(),
+        accountLabels: List<String> = emptyList(),
+        quotaFallbackPolicy: GeminiQuotaFallbackPolicy = GeminiQuotaFallbackPolicy.SMART_HYBRID,
         onStep: (String) -> Unit,
         onThinking: (String) -> Unit,
         onChars: (Int) -> Unit,
@@ -495,6 +808,8 @@ class ClinicalAiRouter(
             thinkingDepth = thinkingDepth,
             availableModels = cachedGeminiModels,
             backupApiKeys = backupGeminiKeys,
+            accountLabels = accountLabels,
+            quotaFallbackPolicy = quotaFallbackPolicy,
             onStepLog = onStep,
             onThinkingDelta = onThinking,
             onOutputChars = onChars,

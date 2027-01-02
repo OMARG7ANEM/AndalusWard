@@ -4,6 +4,11 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -11,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.LocalHospital
 import androidx.compose.material.icons.rounded.MonitorHeart
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +56,7 @@ import com.andalushospital.warddoctor.ui.screens.HandoverAndTeamScreen
 import com.andalushospital.warddoctor.ui.screens.OnCallResidentsSheet
 import com.andalushospital.warddoctor.ui.screens.PatientChartScreen
 import com.andalushospital.warddoctor.ui.screens.SettingsAndCustomizationScreen
+import com.andalushospital.warddoctor.ui.screens.ShiftTimelineScreen
 import com.andalushospital.warddoctor.ui.screens.TasksAndRadarScreen
 import com.andalushospital.warddoctor.ui.screens.WardSheetScreen
 import com.andalushospital.warddoctor.ui.screens.VitalsRoundScreen
@@ -58,6 +65,7 @@ import com.andalushospital.warddoctor.ui.theme.AndalusWardTheme
 private object Routes {
     const val SHEET = "sheet"
     const val FLOOR = "floor"
+    const val TIMELINE = "timeline"
     const val VITALS = "vitals"
     const val TODO = "todo"
     const val HANDOVER = "handover"
@@ -136,7 +144,9 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
         }
     }
 
-    val topLevelRoutes = remember { setOf(Routes.SHEET, Routes.FLOOR, Routes.VITALS, Routes.TODO, Routes.HANDOVER) }
+    val topLevelRoutes = remember {
+        setOf(Routes.SHEET, Routes.FLOOR, Routes.TIMELINE, Routes.VITALS, Routes.TODO, Routes.HANDOVER)
+    }
     val showBottomBar = currentRoute in topLevelRoutes
 
     val navItemColors = NavigationBarItemDefaults.colors(
@@ -152,20 +162,21 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             if (showBottomBar) {
-                // PixelPlayer-inspired rounded-top expressive navigation bar
+                // PixelPlayer-inspired rounded-top 4-tab expressive navigation bar
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                     tonalElevation = 2.dp,
                     shadowElevation = 6.dp
                 ) {
+                    val ar = L10n.isArabic
                     NavigationBar(
                         containerColor = Color.Transparent,
                         tonalElevation = 0.dp,
                         modifier = Modifier.clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                     ) {
                         NavigationBarItem(
-                            selected = currentRoute == Routes.SHEET || currentRoute == Routes.FLOOR || currentRoute == Routes.TODO,
+                            selected = currentRoute == Routes.SHEET || currentRoute == Routes.FLOOR,
                             onClick = {
                                 navController.navigate(Routes.SHEET) {
                                     popUpTo(Routes.SHEET) { inclusive = false }
@@ -177,7 +188,25 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
                             label = {
                                 Text(
                                     "Floor",
-                                    fontWeight = if (currentRoute == Routes.SHEET || currentRoute == Routes.FLOOR || currentRoute == Routes.TODO) FontWeight.Bold else FontWeight.Medium
+                                    fontWeight = if (currentRoute == Routes.SHEET || currentRoute == Routes.FLOOR) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        )
+                        NavigationBarItem(
+                            selected = currentRoute == Routes.TIMELINE || currentRoute == Routes.TODO,
+                            onClick = {
+                                navController.navigate(Routes.TIMELINE) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            colors = navItemColors,
+                            icon = { Icon(Icons.Rounded.Schedule, contentDescription = if (ar) "الجدول" else "Shift") },
+                            label = {
+                                Text(
+                                    if (ar) "الجدول" else "Shift",
+                                    fontWeight = if (currentRoute == Routes.TIMELINE || currentRoute == Routes.TODO) FontWeight.Bold else FontWeight.Medium
                                 )
                             }
                         )
@@ -230,10 +259,10 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
             NavHost(
                 navController = navController,
                 startDestination = Routes.SHEET,
-                enterTransition = { androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(140)) },
-                exitTransition = { androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(110)) },
-                popEnterTransition = { androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(140)) },
-                popExitTransition = { androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(110)) }
+                enterTransition = { fadeIn(tween(180)) + slideInHorizontally(tween(200)) { it / 20 } },
+                exitTransition = { fadeOut(tween(120)) + slideOutHorizontally(tween(150)) { -it / 24 } },
+                popEnterTransition = { fadeIn(tween(180)) + slideInHorizontally(tween(200)) { -it / 20 } },
+                popExitTransition = { fadeOut(tween(120)) + slideOutHorizontally(tween(150)) { it / 20 } }
             ) {
                 composable(Routes.SHEET) {
                     WardSheetScreen(
@@ -262,6 +291,15 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
                                 }
                             }
                         }
+                    )
+                }
+
+                composable(Routes.TIMELINE) {
+                    ShiftTimelineScreen(
+                        viewModel = viewModel,
+                        onOpenPatient = { id -> navController.navigate(Routes.patient(id)) },
+                        onOpenResidentsSheet = { showOnCallTeamSheet = true },
+                        onOpenTaskRadar = { navController.navigate(Routes.TODO) }
                     )
                 }
 

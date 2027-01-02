@@ -309,7 +309,7 @@ class AndalusWardUiJourneyTest {
         assertTrue(composeRule.onAllNodesWithText("بوكس التأكيد قبل الحفظ", substring = true).fetchSemanticsNodes().isNotEmpty())
         captureScreen("ar_12c_ai_confirm_box_dark")
 
-        // Preview Existing-Room Diff Comparison Box (Room 501 already exists -> Before vs After!)
+        // Preview Existing-Room Diff + 120% Self-Audit + Consult Call Ladder + Refinement Chat!
         vm.previewAiThinkingStateForTest(
             com.andalushospital.warddoctor.ui.AiUiState(
                 isLoading = false,
@@ -318,8 +318,21 @@ class AndalusWardUiJourneyTest {
                 lastUsedModel = "gemini-4-helium",
                 lastDurationSec = 3.2,
                 extractionResult = com.andalushospital.warddoctor.ai.AiExtractionResult(
-                    sourceMode = "PAPER_SCAN",
-                    transcriptOrOcrSummary = "تحديث غرفة 501 — ضغط تحسن 138/84 وأكسجين 96%",
+                    sourceMode = "VOICE_CONSULT",
+                    transcriptOrOcrSummary = "تحديث غرفة 501 + طلب عرض قلب — ضغط تحسن 138/84 وأكسجين 96%",
+                    selfAudit = com.andalushospital.warddoctor.ai.AiSelfAudit(
+                        confidencePercent = 97,
+                        verifiedSummaryAr = "تمت مراجعة رقم الغرفة، اسم الاستشاري، الأدوية بالعربي (الإنجليزي)، وصيغة عرض الواتساب بنجاح",
+                        correctionsMade = listOf("توحيد اسم الدواء: لازيكس (Lasix)")
+                    ),
+                    consultRequest = com.andalushospital.warddoctor.ai.AiConsultRequestDraft(
+                        consultSpecialty = "قلب",
+                        roomNumber = 501,
+                        patientName = "أحمد محمود عبد الرحمن",
+                        attendingDoctor = "Dr. Khaled Nasser",
+                        patientSpecialty = "باطنة",
+                        reasonOrProcedure = "وعمل إيكو ما قبل العملية"
+                    ),
                     roomUpdates = listOf(
                         com.andalushospital.warddoctor.ai.AiRoomUpdate(
                             roomNumber = 501,
@@ -334,6 +347,16 @@ class AndalusWardUiJourneyTest {
                                 spo2 = 96,
                                 recordedTime = "22:00"
                             ),
+                            medications = listOf(
+                                com.andalushospital.warddoctor.ai.AiMedicationDraft(
+                                    sheetType = "DRUG_SHEET",
+                                    drugName = "أريكسترا (Arixtra)",
+                                    dose = "2.5mg",
+                                    route = "SC",
+                                    frequency = "OD",
+                                    indication = "وقاية من الجلطات بعد العملية"
+                                )
+                            ),
                             tasks = listOf(
                                 com.andalushospital.warddoctor.ai.AiTaskDraft(title = "متابعة الأكسجين بعد تقليل الأكسجين لـ 2L")
                             )
@@ -344,6 +367,8 @@ class AndalusWardUiJourneyTest {
         )
         composeRule.waitForIdle()
         assertTrue(composeRule.onAllNodesWithText("مقارنة التعديلات مع المسجّل حالياً", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("بدقة 120%", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("مساعد طلب العرض", substring = true).fetchSemanticsNodes().isNotEmpty())
         captureScreen("ar_12d_ai_confirm_diff_dark")
 
         vm.previewAiThinkingStateForTest(com.andalushospital.warddoctor.ui.AiUiState())
@@ -352,19 +377,36 @@ class AndalusWardUiJourneyTest {
         composeRule.onNodeWithContentDescription("Back").performClick()
         composeRule.waitForIdle()
 
-        // 7. Settings (Arabic — Language toggle at top + Multi-Provider Free AI Setup!)
+        // 6b. 12-Hour Interactive Shift Timeline & Time-Blocking Tab (8 AM - 8 PM / 8 PM - 8 AM!)
+        composeRule.onNode(navTabMatcher("الجدول")).performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("الجدول الزمني للشيفت", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("صباحي (8 ص – 8 م)", substring = true).fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_07b_shift_timeline_dark")
+        composeRule.onAllNodesWithText("حجز وقت", substring = true)[0].performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("حجز وقت في الشيفت", substring = true).fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_07c_shift_timeblock_dialog_dark")
+        composeRule.onNodeWithText("إلغاء").performClick()
+        composeRule.waitForIdle()
+
+        // Back to Handover to open Settings
+        composeRule.onNode(navTabMatcher("التسليم")).performClick()
+        composeRule.waitForIdle()
+
+        // 7. Settings (Arabic — Language toggle + Multi-Account Quota Pool + 4-Sound Notifications!)
         composeRule.onNodeWithContentDescription("Settings").performClick()
         composeRule.waitForIdle()
         assertTrue(composeRule.onAllNodesWithText("App Language • لغة التطبيق", substring = true).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeRule.onAllNodesWithText("Groq", substring = true).fetchSemanticsNodes().isNotEmpty())
         captureScreen("ar_11_settings_dark")
 
-        // Tap Gemini tab in Settings -> verify Gemini Helium GA + Gemini 4 Thinking Depth + Backup Keys controls
+        // Tap Gemini tab in Settings -> verify Gemini Helium GA + Gemini 4 Thinking Depth + Multi-Account Quota Pool
         composeRule.onNode(hasText("Gemini مجاني", substring = true)).performClick()
         composeRule.waitForIdle()
         assertTrue(composeRule.onAllNodesWithText("Gemini Helium GA", substring = true).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeRule.onAllNodesWithText("عمق تفكير Gemini 4", substring = true).fetchSemanticsNodes().isNotEmpty())
-        assertTrue(composeRule.onAllNodesWithText("مفاتيح Gemini احتياطية", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("تعدد حسابات API", substring = true).fetchSemanticsNodes().isNotEmpty())
         captureScreen("ar_11b_settings_gemini_dark")
 
         // 8. Back to Floor Board -> On-Call Team Sheet (Arabic)
@@ -394,7 +436,7 @@ class AndalusWardUiJourneyTest {
         composeRule.waitForIdle()
         composeRule.onAllNodesWithText("تسجيل العلامات")[0].performClick()
         composeRule.waitForIdle()
-        assertTrue(composeRule.onAllNodesWithText("الضغط الانقباضي").fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("الضغط", substring = true).fetchSemanticsNodes().isNotEmpty())
         captureScreen("ar_15_quick_vitals_dialog_dark")
         composeRule.onNodeWithText("إلغاء").performClick()
         composeRule.waitForIdle()

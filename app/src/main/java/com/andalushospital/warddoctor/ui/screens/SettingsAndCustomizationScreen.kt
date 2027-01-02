@@ -103,7 +103,6 @@ fun SettingsAndCustomizationScreen(
     var editingProvider by remember(prefs.effectiveActiveProvider) { mutableStateOf(prefs.effectiveActiveProvider) }
     val activeProviderSlot = prefs.slotFor(editingProvider)
     var apiKey by remember(editingProvider, activeProviderSlot.apiKey) { mutableStateOf(activeProviderSlot.apiKey) }
-    var geminiBackupKeys by remember(prefs.geminiBackupApiKeys) { mutableStateOf(prefs.geminiBackupApiKeys) }
     var selectedModel by remember(editingProvider, activeProviderSlot.model) { mutableStateOf(activeProviderSlot.effectiveModel) }
     var customBaseUrl by remember(editingProvider, activeProviderSlot.baseUrl) { mutableStateOf(activeProviderSlot.baseUrl) }
     var showApiKeyPlain by remember { mutableStateOf(false) }
@@ -305,11 +304,27 @@ fun SettingsAndCustomizationScreen(
                     }
 
                     if (editingProvider == AiProvider.CUSTOM) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf(
+                                Triple("NVIDIA NIM (مجاني ~40/د)", "https://integrate.api.nvidia.com/v1", "qwen/qwen4-35b-a3b"),
+                                Triple("GitHub Models (مجاني)", "https://models.github.ai/inference", "openai/gpt-4.1"),
+                                Triple("Ollama محلي (بلا حدود)", "http://192.168.1.10:11434/v1", "qwen2.5vl:7b")
+                            ).forEach { (chipLabel, baseUrlPreset, modelPreset) ->
+                                FilterChip(
+                                    selected = customBaseUrl.equals(baseUrlPreset, ignoreCase = true),
+                                    onClick = {
+                                        customBaseUrl = baseUrlPreset
+                                        selectedModel = modelPreset
+                                    },
+                                    label = { Text(chipLabel, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
                         OutlinedTextField(
                             value = customBaseUrl,
                             onValueChange = { customBaseUrl = it.trim() },
                             label = { Text(if (ar) "رابط API الأساسي (OpenAI Compatible)" else "OpenAI-Compatible Base URL") },
-                            placeholder = { Text("https://api.cerebras.ai/v1") },
+                            placeholder = { Text("https://integrate.api.nvidia.com/v1") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -395,70 +410,21 @@ fun SettingsAndCustomizationScreen(
                     )
 
                     if (editingProvider == AiProvider.GEMINI) {
-                        val backupCount = geminiBackupKeys
-                            .split('\n', ',', ';')
-                            .map { it.trim().trim('"', '\'') }
-                            .filter { it.length >= 8 }
-                            .distinct()
-                            .size
                         com.andalushospital.warddoctor.ui.components.AiThinkingDepthBar(
                             selectedDepth = prefs.aiThinkingDepth,
                             onSelectDepth = { viewModel.setAiThinkingDepth(it) }
                         )
-                        OutlinedTextField(
-                            value = geminiBackupKeys,
-                            onValueChange = { geminiBackupKeys = it },
-                            label = {
-                                Text(
-                                    if (ar) {
-                                        if (backupCount > 0) "مفاتيح Gemini احتياطية ($backupCount مضاف — سطر لكل مفتاح)"
-                                        else "مفاتيح Gemini احتياطية (من مشاريع مجانية أخرى — اختياري)"
-                                    } else {
-                                        if (backupCount > 0) "Backup Gemini API Keys ($backupCount configured, 1/line)"
-                                        else "Backup Gemini API Keys (separate free projects — optional)"
-                                    }
-                                )
-                            },
-                            placeholder = {
-                                Text(
-                                    if (ar) "الصق مفتاحاً إضافياً في كل سطر من مشروع AI Studio مختلف..."
-                                    else "Paste 1 key per line from separate Google AI Studio projects..."
-                                )
-                            },
-                            visualTransformation = if (showApiKeyPlain) VisualTransformation.None else PasswordVisualTransformation(),
-                            minLines = 2,
-                            maxLines = 4,
-                            modifier = Modifier.fillMaxWidth()
+                        GeminiMultiAccountAndQuotaCard(
+                            prefs = prefs,
+                            discoveredModels = aiState.availableModels,
+                            quotaRefreshTick = aiState.quotaRefreshTick,
+                            showApiKeyPlain = showApiKeyPlain,
+                            onAddAccount = { label, key -> viewModel.addGeminiKeyProfile(label, key) },
+                            onPromoteAccount = { id -> viewModel.promoteGeminiKeyProfile(id) },
+                            onRemoveAccount = { id -> viewModel.removeGeminiKeyProfile(id) },
+                            onSelectPolicy = { pol -> viewModel.setGeminiQuotaFallbackPolicy(pol) },
+                            onResetQuotaCounters = { viewModel.resetLocalQuotaCounters() }
                         )
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = if (ar) "كيف ترفع التوافر مجاناً وتمنع التوقف:" else "How to maximize free availability:",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = if (ar) {
-                                        "• كل مشروع مجاني منفصل في AI Studio له حصة مستقلة — عند إضافة مفتاح احتياطي يدور التطبيق تلقائياً على نفس الموديل (Helium/Hydrogen) قبل التحويل للبديل.\n" +
-                                            "• تنبيه مهم: اشتراك Google AI Pro يخص تطبيق Gemini فقط ولا يُرقّي مفتاح AI Studio API تلقائياً — لرفع الحصة الرسمية على نفس المفتاح يلزم تفعيل Billing Tier 1 في AI Studio أو إضافة Groq المجاني كبديل."
-                                    } else {
-                                        "• Each separate free Google AI Studio project gets independent quota — backup keys auto-rotate on the same model (Helium/Hydrogen) on 429/503.\n" +
-                                            "• Note: Consumer Google AI Pro does not upgrade AI Studio API quota; link Cloud Billing (Tier 1) in AI Studio or add free Groq failover."
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
                     }
 
                     val isTestingThis = aiState.isLoading && aiState.isTestingConnection
@@ -472,9 +438,6 @@ fun SettingsAndCustomizationScreen(
                                     baseUrl = customBaseUrl,
                                     makeActive = true
                                 )
-                                if (editingProvider == AiProvider.GEMINI) {
-                                    viewModel.setGeminiBackupApiKeys(geminiBackupKeys)
-                                }
                             },
                             shape = CircleShape,
                             modifier = Modifier.weight(1f)
@@ -495,9 +458,6 @@ fun SettingsAndCustomizationScreen(
                                 enabled = apiKey.isNotBlank() && !aiState.isLoading,
                                 onClick = {
                                     viewModel.saveProviderConfig(editingProvider, apiKey, selectedModel, customBaseUrl, makeActive = true)
-                                    if (editingProvider == AiProvider.GEMINI) {
-                                        viewModel.setGeminiBackupApiKeys(geminiBackupKeys)
-                                    }
                                     viewModel.testProviderConnection(editingProvider, apiKey, selectedModel, customBaseUrl)
                                 },
                                 shape = CircleShape,
@@ -759,7 +719,20 @@ fun SettingsAndCustomizationScreen(
                 }
             }
 
-            // ==================== 3.5. VITALS ROUND INTERVAL & RED-FLAG THRESHOLDS ====================
+            // ==================== 3.2. 4-SOUND CUSTOMIZABLE PHONE NOTIFICATIONS ====================
+            NotificationSoundsSettingsCard(
+                prefs = prefs,
+                onSetMasterEnabled = { viewModel.setNotificationMasterEnabled(it) },
+                onSetVibrationEnabled = { viewModel.setNotificationVibrationEnabled(it) },
+                onSetCategoryEnabled = { cat, en -> viewModel.setCategoryNotificationEnabled(cat, en) },
+                onSetCategorySound = { cat, spec -> viewModel.setCategorySoundSpec(cat, spec) },
+                onPreviewSound = { spec -> viewModel.previewNotificationSound(spec) },
+                onSendTestNotification = { cat -> viewModel.sendTestNotification(cat) },
+                onScheduleVitalsRoundNow = { viewModel.scheduleVitalsRoundNow() },
+                onResetSounds = { viewModel.resetNotificationSoundsToDefaults() }
+            )
+
+            // ==================== 3.5. VITALS ROUND INTERVAL & RED-FLAG THRESHOLDS (SLIDERS!) ====================
             VitalsThresholdsEditorCard(
                 current = prefs.vitalThresholds,
                 vitalsIntervalHours = prefs.vitalsIntervalHours,
@@ -890,24 +863,25 @@ private fun VitalsThresholdsEditorCard(
     onResetDefaults: () -> Unit
 ) {
     val ar = com.andalushospital.warddoctor.ui.i18n.L10n.isArabic
-    var highSbp by remember(current) { mutableStateOf(current.highSbp.toString()) }
-    var highDbp by remember(current) { mutableStateOf(current.highDbp.toString()) }
-    var lowSbp by remember(current) { mutableStateOf(current.lowSbp.toString()) }
-    var lowSpo2 by remember(current) { mutableStateOf(current.lowSpo2.toString()) }
-    var highHr by remember(current) { mutableStateOf(current.highHr.toString()) }
-    var lowHr by remember(current) { mutableStateOf(current.lowHr.toString()) }
-    var lowGcs by remember(current) { mutableStateOf(current.lowGcs.toString()) }
-    var highTemp by remember(current) { mutableStateOf(current.highTemp.toString()) }
-    var highRbs by remember(current) { mutableStateOf(current.highRbs.toString()) }
-    var lowRbs by remember(current) { mutableStateOf(current.lowRbs.toString()) }
+    var intervalHrs by remember(vitalsIntervalHours) { mutableStateOf(vitalsIntervalHours.coerceIn(1, 12)) }
+    var highSbp by remember(current) { mutableStateOf(current.highSbp.coerceIn(130, 220)) }
+    var highDbp by remember(current) { mutableStateOf(current.highDbp.coerceIn(80, 140)) }
+    var lowSbp by remember(current) { mutableStateOf(current.lowSbp.coerceIn(60, 115)) }
+    var lowSpo2 by remember(current) { mutableStateOf(current.lowSpo2.coerceIn(80, 98)) }
+    var highHr by remember(current) { mutableStateOf(current.highHr.coerceIn(95, 180)) }
+    var lowHr by remember(current) { mutableStateOf(current.lowHr.coerceIn(30, 70)) }
+    var lowGcs by remember(current) { mutableStateOf(current.lowGcs.coerceIn(3, 15)) }
+    var highTemp by remember(current) { mutableStateOf(current.highTemp.coerceIn(37.0f, 40.5f)) }
+    var highRbs by remember(current) { mutableStateOf(current.highRbs.coerceIn(180, 450)) }
+    var lowRbs by remember(current) { mutableStateOf(current.lowRbs.coerceIn(40, 100)) }
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = ClinicalPalette.criticalBg.copy(alpha = 0.25f)),
+        colors = CardDefaults.cardColors(containerColor = ClinicalPalette.criticalBg.copy(alpha = 0.22f)),
         border = BorderStroke(1.dp, ClinicalPalette.criticalFg.copy(alpha = 0.4f)),
-        shape = RoundedCornerShape(18.dp),
+        shape = CardExpressiveShape,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -921,139 +895,109 @@ private fun VitalsThresholdsEditorCard(
                 )
                 TextButton(onClick = onResetDefaults) { Text("Reset") }
             }
-            Text(
-                if (ar) "فترة قياس العلامات بين كل لفة والتانية (الافتراضي في الأندلس كل 4 ساعات):"
-                else "Vitals Round Interval (default 4h at Al-Andalus Hospital):",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf(1, 2, 3, 4, 6, 8, 12).forEach { hrs ->
-                    FilterChip(
-                        selected = vitalsIntervalHours == hrs,
-                        onClick = { onSaveIntervalHours(hrs) },
-                        label = {
-                            Text(
-                                if (ar) {
-                                    if (hrs == 4) "كل 4 س (الأندلس)" else "كل $hrs س"
-                                } else {
-                                    if (hrs == 4) "4h (Default)" else "${hrs}h"
-                                },
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                    )
+
+            // Vitals Round Interval Slider (1..12h)
+            com.andalushospital.warddoctor.ui.components.ClinicalIntSliderField(
+                label = if (ar) "فترة لفة الفيتله (الافتراضي 4 ساعات)" else "Vitals Round Interval",
+                value = intervalHrs,
+                range = 1..12,
+                unit = if (ar) "ساعة" else "h",
+                step = 1,
+                onValueChange = {
+                    intervalHrs = it
+                    onSaveIntervalHours(it)
                 }
-            }
+            )
+
             Text(
-                "Customize exact limits that turn a patient's card RED with a 'VITALS ALERT — NOTIFY DR' tag (works for manual entry, Vitals Round, AI Voice, and Paper Scans).",
+                if (ar) "حرّك المؤشرات لضبط حدود الإنذار الأحمر على كروت الغرف وصوت تنبيه الحالات الحرجة:"
+                else "Slide to set exact limits that highlight cards RED and trigger Critical Vitals alerts:",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = highSbp,
-                    onValueChange = { highSbp = it.filter { c -> c.isDigit() }.take(3) },
-                    label = { Text("High SBP ≥") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = highDbp,
-                    onValueChange = { highDbp = it.filter { c -> c.isDigit() }.take(3) },
-                    label = { Text("High DBP ≥") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = lowSbp,
-                    onValueChange = { lowSbp = it.filter { c -> c.isDigit() }.take(3) },
-                    label = { Text("Low SBP ≤") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = lowSpo2,
-                    onValueChange = { lowSpo2 = it.filter { c -> c.isDigit() }.take(3) },
-                    label = { Text("Low SpO2 ≤%") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = highHr,
-                    onValueChange = { highHr = it.filter { c -> c.isDigit() }.take(3) },
-                    label = { Text("High HR ≥") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = lowHr,
-                    onValueChange = { lowHr = it.filter { c -> c.isDigit() }.take(3) },
-                    label = { Text("Low HR ≤") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = lowGcs,
-                    onValueChange = { lowGcs = it.filter { c -> c.isDigit() }.take(2) },
-                    label = { Text("Alert GCS ≤") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = highTemp,
-                    onValueChange = { highTemp = it.filter { c -> c.isDigit() || c == '.' }.take(4) },
-                    label = { Text("Fever ≥°C") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = highRbs,
-                    onValueChange = { highRbs = it.filter { c -> c.isDigit() }.take(3) },
-                    label = { Text("High RBS ≥") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = lowRbs,
-                    onValueChange = { lowRbs = it.filter { c -> c.isDigit() }.take(3) },
-                    label = { Text("Low RBS ≤") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            com.andalushospital.warddoctor.ui.components.ClinicalIntSliderField(
+                label = if (ar) "ضغط مرتفع (High SBP ≥)" else "High SBP ≥",
+                value = highSbp, range = 130..220, unit = "mmHg", step = 5,
+                onValueChange = { highSbp = it },
+                accentColor = ClinicalPalette.criticalFg
+            )
+            com.andalushospital.warddoctor.ui.components.ClinicalIntSliderField(
+                label = if (ar) "ضغط انبساطي مرتفع (High DBP ≥)" else "High DBP ≥",
+                value = highDbp, range = 80..140, unit = "mmHg", step = 5,
+                onValueChange = { highDbp = it },
+                accentColor = ClinicalPalette.criticalFg
+            )
+            com.andalushospital.warddoctor.ui.components.ClinicalIntSliderField(
+                label = if (ar) "هبوط ضغط (Low SBP ≤)" else "Low SBP ≤",
+                value = lowSbp, range = 60..115, unit = "mmHg", step = 5,
+                onValueChange = { lowSbp = it },
+                accentColor = ClinicalPalette.criticalFg
+            )
+            com.andalushospital.warddoctor.ui.components.ClinicalIntSliderField(
+                label = if (ar) "انخفاض أكسجين (Low SpO2 ≤)" else "Low SpO2 ≤",
+                value = lowSpo2, range = 80..98, unit = "%", step = 1,
+                onValueChange = { lowSpo2 = it },
+                accentColor = ClinicalPalette.criticalFg
+            )
+            com.andalushospital.warddoctor.ui.components.ClinicalIntSliderField(
+                label = if (ar) "نبض سريع (High HR ≥)" else "High HR ≥",
+                value = highHr, range = 95..180, unit = "bpm", step = 5,
+                onValueChange = { highHr = it },
+                accentColor = ClinicalPalette.watchFg
+            )
+            com.andalushospital.warddoctor.ui.components.ClinicalIntSliderField(
+                label = if (ar) "نبض بطيء (Low HR ≤)" else "Low HR ≤",
+                value = lowHr, range = 30..70, unit = "bpm", step = 5,
+                onValueChange = { lowHr = it },
+                accentColor = ClinicalPalette.watchFg
+            )
+            com.andalushospital.warddoctor.ui.components.ClinicalIntSliderField(
+                label = if (ar) "تنبيه وعي (Alert GCS ≤)" else "Alert GCS ≤",
+                value = lowGcs, range = 3..15, unit = "/15", step = 1,
+                onValueChange = { lowGcs = it },
+                accentColor = ClinicalPalette.criticalFg
+            )
+            com.andalushospital.warddoctor.ui.components.ClinicalFloatSliderField(
+                label = if (ar) "سخونية (Fever ≥)" else "Fever ≥",
+                value = highTemp, minValue = 37.0f, maxValue = 40.5f, unit = "°C", step = 0.1f,
+                onValueChange = { highTemp = it },
+                accentColor = ClinicalPalette.watchFg
+            )
+            com.andalushospital.warddoctor.ui.components.ClinicalIntSliderField(
+                label = if (ar) "سكر مرتفع (High RBS ≥)" else "High RBS ≥",
+                value = highRbs, range = 180..450, unit = "mg/dL", step = 10,
+                onValueChange = { highRbs = it },
+                accentColor = ClinicalPalette.watchFg
+            )
+            com.andalushospital.warddoctor.ui.components.ClinicalIntSliderField(
+                label = if (ar) "هبوط سكر (Low RBS ≤)" else "Low RBS ≤",
+                value = lowRbs, range = 40..100, unit = "mg/dL", step = 5,
+                onValueChange = { lowRbs = it },
+                accentColor = ClinicalPalette.criticalFg
+            )
 
             Button(
                 onClick = {
                     onSave(
                         com.andalushospital.warddoctor.domain.VitalAlertThresholds(
-                            highSbp = highSbp.toIntOrNull() ?: current.highSbp,
-                            highDbp = highDbp.toIntOrNull() ?: current.highDbp,
-                            lowSbp = lowSbp.toIntOrNull() ?: current.lowSbp,
-                            lowSpo2 = lowSpo2.toIntOrNull() ?: current.lowSpo2,
-                            highHr = highHr.toIntOrNull() ?: current.highHr,
-                            lowHr = lowHr.toIntOrNull() ?: current.lowHr,
-                            lowGcs = (lowGcs.toIntOrNull() ?: current.lowGcs).coerceIn(3, 15),
-                            highTemp = highTemp.toFloatOrNull() ?: current.highTemp,
-                            highRbs = highRbs.toIntOrNull() ?: current.highRbs,
-                            lowRbs = lowRbs.toIntOrNull() ?: current.lowRbs
+                            highSbp = highSbp,
+                            highDbp = highDbp,
+                            lowSbp = lowSbp,
+                            lowSpo2 = lowSpo2,
+                            highHr = highHr,
+                            lowHr = lowHr,
+                            lowGcs = lowGcs.coerceIn(3, 15),
+                            highTemp = highTemp,
+                            highRbs = highRbs,
+                            lowRbs = lowRbs
                         )
                     )
                 },
+                shape = CircleShape,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Save Alert Thresholds")
+                Text("Save Alert Thresholds", fontWeight = FontWeight.Bold)
             }
         }
     }

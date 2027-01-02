@@ -7,7 +7,48 @@ data class AiExtractionResult(
     val sourceMode: String = "PAPER_SCAN",
     val transcriptOrOcrSummary: String = "",
     val globalWarnings: List<String> = emptyList(),
-    val roomUpdates: List<AiRoomUpdate> = emptyList()
+    val roomUpdates: List<AiRoomUpdate> = emptyList(),
+    val consultRequest: AiConsultRequestDraft? = null,
+    val selfAudit: AiSelfAudit? = null,
+    val assistantReply: String? = null
+)
+
+/**
+ * Exact Al-Andalus Hospital WhatsApp Consultation Request payload extracted from Voice / Text / Paper.
+ */
+@Serializable
+data class AiConsultRequestDraft(
+    val consultSpecialty: String = "",
+    val roomNumber: Int? = null,
+    val patientName: String = "",
+    val attendingDoctor: String = "",
+    val patientSpecialty: String = "",
+    val reasonOrProcedure: String = "",
+    val contactedDoctorName: String = "",
+    val contactedDoctorReply: String = "",
+    val whatsappMessage: String = "",
+    val isCancellation: Boolean = false,
+    val cancellationReason: String = ""
+) {
+    val hasContent: Boolean
+        get() = consultSpecialty.isNotBlank() || whatsappMessage.isNotBlank()
+}
+
+/**
+ * Built-in AI Self-Audit summary showing accuracy confidence and self-corrections caught before presenting results.
+ */
+@Serializable
+data class AiSelfAudit(
+    val confidencePercent: Int = 95,
+    val verifiedSummaryAr: String = "",
+    val correctionsMade: List<String> = emptyList(),
+    val needsDoctorCheck: List<String> = emptyList()
+)
+
+data class AiChatTurn(
+    val isUser: Boolean,
+    val text: String,
+    val timestampMs: Long = System.currentTimeMillis()
 )
 
 @Serializable
@@ -321,6 +362,8 @@ data class AiTaskDraft(
 @Serializable
 data class AiResidentScheduleResult(
     val shiftDateDetected: String = "",
+    val schedulePeriodLabel: String = "",
+    val isRecurringMonthlyOrWeekly: Boolean = false,
     val notes: String = "",
     val residents: List<AiScannedResident> = emptyList()
 )
@@ -332,8 +375,15 @@ data class AiScannedResident(
     val phone: String = "",
     val role: String = "RESIDENT",
     val notes: String = "",
-    val confidence: String = "HIGH"
-)
+    val confidence: String = "HIGH",
+    val daysOfWeek: List<String> = emptyList(),
+    val specificDates: List<String> = emptyList(),
+    val callOrder: Int = 1,
+    val timeWindow: String = ""
+) {
+    val hasScheduleRule: Boolean
+        get() = daysOfWeek.isNotEmpty() || specificDates.isNotEmpty()
+}
 
 @Serializable
 data class AiMedEditDraft(

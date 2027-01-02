@@ -5,8 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -14,7 +12,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,7 +33,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import com.andalushospital.warddoctor.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -48,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.andalushospital.warddoctor.data.entity.ClinicalOrderEntity
 import com.andalushospital.warddoctor.data.entity.DoctorEntity
 import com.andalushospital.warddoctor.data.entity.MedicationEntity
@@ -59,12 +56,21 @@ import com.andalushospital.warddoctor.data.model.OrderStatus
 import com.andalushospital.warddoctor.data.model.OrderUrgency
 import com.andalushospital.warddoctor.data.model.Specialty
 import com.andalushospital.warddoctor.domain.ClinicalTimeUtils
+import com.andalushospital.warddoctor.ui.components.ClinicalDoctorSelectField
+import com.andalushospital.warddoctor.ui.components.ClinicalSelectDropdown
 import com.andalushospital.warddoctor.ui.components.ClinicalTimeInputRow
+import com.andalushospital.warddoctor.ui.components.ExpressiveConnectedToggleRow
+import com.andalushospital.warddoctor.ui.i18n.L10n
+import com.andalushospital.warddoctor.ui.i18n.Text
 import com.andalushospital.warddoctor.ui.theme.ClinicalPalette
 
+private val ROUTE_OPTIONS = listOf("IV", "IM", "SC", "PO", "Neb", "Infusion", "SL", "Topical", "PR")
+private val FREQ_OPTIONS = listOf("OD", "BD", "TDS", "QID", "q6h", "q8h", "q12h", "q4h", "PRN", "Infusion")
+private val CONSULT_OUTCOME_OPTIONS = listOf("Not Called", "No Answer", "Answered — Will Visit", "Seen")
+
 /**
- * Add Regular Drug Sheet or Once / STAT Sheet medication with quick Egyptian ward presets
- * and user-extensible custom presets.
+ * Add or Edit Regular Drug Sheet / Once Sheet medication with Select Menus for Route & Frequency,
+ * Doctor Roster Picker for Ordered By, and Egyptian ward presets.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -74,19 +80,33 @@ fun AddMedicationDialog(
     customPresets: List<String>,
     onAddCustomPreset: (MedicationSheetType, String) -> Unit,
     onDismiss: () -> Unit,
-    onSave: (MedicationEntity) -> Unit
+    onSave: (MedicationEntity) -> Unit,
+    existingMed: MedicationEntity? = null,
+    doctors: List<DoctorEntity> = emptyList()
 ) {
-    var sheetType by remember { mutableStateOf(initialSheetType) }
-    var drugName by remember { mutableStateOf("") }
-    var dose by remember { mutableStateOf("") }
-    var route by remember { mutableStateOf("IV") }
-    var frequency by remember { mutableStateOf(if (initialSheetType == MedicationSheetType.ONCE_SHEET) "ONCE" else "q12h") }
-    var indication by remember { mutableStateOf("") }
-    var orderedBy by remember { mutableStateOf(patient.attendingDoctorName) }
-    var paperWritten by remember { mutableStateOf(false) }
-    var givenNow by remember { mutableStateOf(false) }
-    var givenTimeText by remember { mutableStateOf(ClinicalTimeUtils.formatTime24(System.currentTimeMillis())) }
-    var saveAsPreset by remember { mutableStateOf(false) }
+    val ar = L10n.isArabic
+    val isEditing = existingMed != null
+    val key = existingMed?.id ?: -patient.id
+
+    var sheetType by remember(key) { mutableStateOf(existingMed?.sheetType ?: initialSheetType) }
+    var drugName by remember(key) { mutableStateOf(existingMed?.drugName.orEmpty()) }
+    var dose by remember(key) { mutableStateOf(existingMed?.dose.orEmpty()) }
+    var route by remember(key) { mutableStateOf(existingMed?.route?.ifBlank { "IV" } ?: "IV") }
+    var frequency by remember(key) {
+        mutableStateOf(
+            existingMed?.frequency?.ifBlank {
+                if (sheetType == MedicationSheetType.ONCE_SHEET) "ONCE" else "q12h"
+            } ?: if (initialSheetType == MedicationSheetType.ONCE_SHEET) "ONCE" else "q12h"
+        )
+    }
+    var indication by remember(key) { mutableStateOf(existingMed?.indication.orEmpty()) }
+    var orderedBy by remember(key) { mutableStateOf(existingMed?.orderedBy ?: patient.attendingDoctorName) }
+    var paperWritten by remember(key) { mutableStateOf(existingMed?.isWrittenOnPaperSheet ?: false) }
+    var givenNow by remember(key) { mutableStateOf(existingMed?.isAdministered ?: false) }
+    var givenTimeText by remember(key) {
+        mutableStateOf(ClinicalTimeUtils.formatTime24(existingMed?.administeredAt ?: existingMed?.createdAt ?: System.currentTimeMillis()))
+    }
+    var saveAsPreset by remember(key) { mutableStateOf(false) }
 
     val builtInDrugPresets = listOf(
         Triple("Ceftriaxone", "1 g", "IV|q12h"),
@@ -109,52 +129,60 @@ fun AddMedicationDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.fillMaxWidth(0.94f),
-        title = { Text("Add to ${sheetType.label}") },
+        title = {
+            Text(
+                if (isEditing) (if (ar) "تعديل الدواء — ${sheetType.shortLabel}" else "Edit Medication — ${sheetType.shortLabel}")
+                else "Add to ${sheetType.label}"
+            )
+        },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 520.dp)
+                    .heightIn(max = 530.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    MedicationSheetType.entries.forEach { st ->
-                        FilterChip(
-                            selected = sheetType == st,
-                            onClick = {
-                                sheetType = st
-                                frequency = if (st == MedicationSheetType.ONCE_SHEET) "ONCE" else "q12h"
-                            },
-                            label = { Text(st.shortLabel) }
-                        )
+                ExpressiveConnectedToggleRow(
+                    labels = MedicationSheetType.entries.map { L10n.t(it.shortLabel) },
+                    selectedIndex = MedicationSheetType.entries.indexOf(sheetType).coerceAtLeast(0),
+                    onSelect = { idx ->
+                        val st = MedicationSheetType.entries[idx]
+                        sheetType = st
+                        if (st == MedicationSheetType.ONCE_SHEET) {
+                            frequency = "ONCE"
+                        } else if (frequency == "ONCE") {
+                            frequency = "q12h"
+                        }
                     }
-                }
+                )
 
-                Text("Quick Presets", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    val list = if (sheetType == MedicationSheetType.ONCE_SHEET) builtInOncePresets else builtInDrugPresets
-                    list.forEach { (n, d, rf) ->
-                        val parts = rf.split("|")
-                        FilterChip(
-                            selected = drugName == n,
-                            onClick = {
-                                drugName = n
-                                dose = d
-                                route = parts.getOrElse(0) { "IV" }
-                                frequency = parts.getOrElse(1) { "q12h" }
-                            },
-                            label = { Text("$n $d", style = MaterialTheme.typography.labelSmall) }
-                        )
-                    }
-                    customPresets.forEach { custom ->
-                        FilterChip(
-                            selected = drugName == custom,
-                            onClick = { drugName = custom },
-                            label = { Text(custom, style = MaterialTheme.typography.labelSmall) }
-                        )
+                if (!isEditing) {
+                    Text("Quick Presets", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        val list = if (sheetType == MedicationSheetType.ONCE_SHEET) builtInOncePresets else builtInDrugPresets
+                        list.forEach { (n, d, rf) ->
+                            val parts = rf.split("|")
+                            FilterChip(
+                                selected = drugName == n,
+                                onClick = {
+                                    drugName = n
+                                    dose = d
+                                    route = parts.getOrElse(0) { "IV" }
+                                    frequency = parts.getOrElse(1) { "q12h" }
+                                },
+                                label = { Text("$n $d", style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                        customPresets.forEach { custom ->
+                            FilterChip(
+                                selected = drugName == custom,
+                                onClick = { drugName = custom },
+                                label = { Text(custom, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
                     }
                 }
 
@@ -163,6 +191,7 @@ fun AddMedicationDialog(
                     onValueChange = { drugName = it },
                     label = { Text("Medication Name*") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -171,36 +200,28 @@ fun AddMedicationDialog(
                         onValueChange = { dose = it },
                         label = { Text("Dose (e.g. 1 g, 40 mg)") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1.1f)
                     )
-                    OutlinedTextField(
-                        value = route,
-                        onValueChange = { route = it },
-                        label = { Text("Route") },
-                        singleLine = true,
-                        modifier = Modifier.weight(0.7f)
+                    ClinicalSelectDropdown(
+                        label = if (ar) "طريقة الإعطاء" else "Route",
+                        options = (ROUTE_OPTIONS + route).distinct(),
+                        selected = route,
+                        onSelect = { route = it },
+                        optionLabel = { it },
+                        modifier = Modifier.weight(0.9f)
                     )
-                }
-
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    listOf("IV", "IM", "SC", "PO", "Neb", "Infusion").forEach { r ->
-                        FilterChip(selected = route == r, onClick = { route = r }, label = { Text(r) })
-                    }
                 }
 
                 if (sheetType == MedicationSheetType.DRUG_SHEET) {
-                    OutlinedTextField(
-                        value = frequency,
-                        onValueChange = { frequency = it },
-                        label = { Text("Frequency") },
-                        singleLine = true,
+                    ClinicalSelectDropdown(
+                        label = if (ar) "التكرار (Frequency)" else "Frequency",
+                        options = (FREQ_OPTIONS + frequency).distinct(),
+                        selected = frequency,
+                        onSelect = { frequency = it },
+                        optionLabel = { it },
                         modifier = Modifier.fillMaxWidth()
                     )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        listOf("OD", "BD", "TDS", "QID", "q6h", "q8h", "q12h", "PRN").forEach { f ->
-                            FilterChip(selected = frequency == f, onClick = { frequency = f }, label = { Text(f) })
-                        }
-                    }
                 }
 
                 OutlinedTextField(
@@ -208,15 +229,18 @@ fun AddMedicationDialog(
                     onValueChange = { indication = it },
                     label = { Text("Indication / Notes (optional)") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                OutlinedTextField(
+                ClinicalDoctorSelectField(
+                    label = if (ar) "أمر الطبيب (Ordered By)" else "Ordered By (Doctor)",
                     value = orderedBy,
                     onValueChange = { orderedBy = it },
-                    label = { Text("Ordered By (Doctor)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    doctors = doctors,
+                    role = DoctorRole.CONSULTANT,
+                    specialty = patient.specialty,
+                    customSpecialtyLabel = patient.customSpecialtyLabel
                 )
 
                 Row(
@@ -245,13 +269,15 @@ fun AddMedicationDialog(
                     )
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Save drug name to Quick Presets", style = MaterialTheme.typography.bodySmall)
-                    Switch(checked = saveAsPreset, onCheckedChange = { saveAsPreset = it })
+                if (!isEditing) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Save drug name to Quick Presets", style = MaterialTheme.typography.bodySmall)
+                        Switch(checked = saveAsPreset, onCheckedChange = { saveAsPreset = it })
+                    }
                 }
             }
         },
@@ -260,13 +286,18 @@ fun AddMedicationDialog(
                 enabled = drugName.isNotBlank(),
                 onClick = {
                     val now = System.currentTimeMillis()
-                    val givenTs = if (givenNow) (ClinicalTimeUtils.parseClinicalTime(givenTimeText, now) ?: now) else null
-                    if (saveAsPreset) {
+                    val givenTs = if (givenNow) (ClinicalTimeUtils.parseClinicalTime(givenTimeText, existingMed?.administeredAt ?: now) ?: now) else null
+                    if (saveAsPreset && !isEditing) {
                         onAddCustomPreset(sheetType, "${drugName.trim()} ${dose.trim()}".trim())
                     }
                     onSave(
-                        MedicationEntity(
+                        (existingMed ?: MedicationEntity(
                             patientId = patient.id,
+                            sheetType = sheetType,
+                            drugName = drugName.trim(),
+                            sourceLabel = "Ward",
+                            createdAt = givenTs ?: now
+                        )).copy(
                             sheetType = sheetType,
                             drugName = drugName.trim(),
                             dose = dose.trim(),
@@ -274,15 +305,13 @@ fun AddMedicationDialog(
                             frequency = if (sheetType == MedicationSheetType.ONCE_SHEET) "ONCE" else frequency.trim(),
                             indication = indication.trim(),
                             orderedBy = orderedBy.trim(),
-                            sourceLabel = "Ward",
                             isWrittenOnPaperSheet = paperWritten,
                             isAdministered = givenNow,
-                            administeredAt = givenTs,
-                            createdAt = givenTs ?: now
+                            administeredAt = givenTs
                         )
                     )
                 }
-            ) { Text("Save") }
+            ) { Text(if (isEditing) (if (ar) "حفظ التعديل" else "Update") else "Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
@@ -290,7 +319,7 @@ fun AddMedicationDialog(
 
 /**
  * Add Lab, Radiology, Blood Bank (with Start->End transfusion time), or Specialty Consult (طلب عرض)
- * with live On-Call Consultants lookup per specialty and 1-tap Call / WhatsApp Group formatting!
+ * upgraded with clean Select Menus for Consult Specialty & Call Outcome, Segmented toggles, and 1-tap dialing!
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -304,6 +333,7 @@ fun AddClinicalOrderDialog(
     onDismiss: () -> Unit,
     onSave: (ClinicalOrderEntity) -> Unit
 ) {
+    val ar = L10n.isArabic
     val context = LocalContext.current
     var category by remember { mutableStateOf(initialCategory) }
     var title by remember { mutableStateOf("") }
@@ -341,26 +371,22 @@ fun AddClinicalOrderDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.fillMaxWidth(0.94f),
         title = { Text("New ${category.label}") },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 520.dp)
+                    .heightIn(max = 530.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    OrderCategory.entries.forEach { cat ->
-                        FilterChip(
-                            selected = category == cat,
-                            onClick = { category = cat },
-                            label = { Text(cat.shortLabel) }
-                        )
-                    }
-                }
+                ExpressiveConnectedToggleRow(
+                    labels = OrderCategory.entries.map { L10n.t(it.shortLabel) },
+                    selectedIndex = OrderCategory.entries.indexOf(category).coerceAtLeast(0),
+                    onSelect = { category = OrderCategory.entries[it] }
+                )
 
                 // Quick Presets
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -383,6 +409,7 @@ fun AddClinicalOrderDialog(
                     onValueChange = { title = it },
                     label = { Text("${category.shortLabel} Title*") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -390,14 +417,15 @@ fun AddClinicalOrderDialog(
                     onValueChange = { details = it },
                     label = { Text("Details / Clinical Indication") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OrderUrgency.entries.forEach { u ->
-                        FilterChip(selected = urgency == u, onClick = { urgency = u }, label = { Text(u.label) })
-                    }
-                }
+                ExpressiveConnectedToggleRow(
+                    labels = OrderUrgency.entries.map { L10n.t(it.label) },
+                    selectedIndex = OrderUrgency.entries.indexOf(urgency).coerceAtLeast(0),
+                    onSelect = { urgency = OrderUrgency.entries[it] }
+                )
 
                 // BLOOD BANK START -> END TIMING
                 if (category == OrderCategory.BLOOD) {
@@ -417,30 +445,20 @@ fun AddClinicalOrderDialog(
                     )
                 }
 
-                // CONSULT (طلب عرض) — LIVE SPECIALTY CONSULTANTS PICKER + CALL TRACKING!
+                // CONSULT (طلب عرض) — SPECIALTY SELECT MENU + LIVE ON-CALL CONSULTANTS + CALL OUTCOME SELECT MENU
                 if (category == OrderCategory.CONSULT) {
                     HorizontalDivider()
-                    Text(
-                        "On-Call Consultants for ${consultSpecialty.label} (Call 1st, then 2nd if no answer)",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
+                    ClinicalSelectDropdown(
+                        label = if (ar) "تخصص الاستشارة (طلب العرض)" else "Consult Specialty",
+                        options = Specialty.entries.filter { it != Specialty.OTHER },
+                        selected = consultSpecialty.takeIf { it != Specialty.OTHER } ?: Specialty.CARDIOLOGY,
+                        onSelect = { sp ->
+                            consultSpecialty = sp
+                            if (title.isBlank()) title = "${sp.label} Consult"
+                        },
+                        optionLabel = { L10n.t(it.label) },
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        listOf(
-                            Specialty.CARDIOLOGY, Specialty.GENERAL_SURGERY, Specialty.INTERNAL_MEDICINE,
-                            Specialty.UROLOGY, Specialty.OB_GYN, Specialty.ORTHOPEDICS,
-                            Specialty.NEUROLOGY, Specialty.PULMONOLOGY, Specialty.NEPHROLOGY
-                        ).forEach { sp ->
-                            FilterChip(
-                                selected = consultSpecialty == sp,
-                                onClick = {
-                                    consultSpecialty = sp
-                                    if (title.isBlank()) title = "${sp.label} Consult"
-                                },
-                                label = { Text(sp.shortCode) }
-                            )
-                        }
-                    }
 
                     if (availableConsultants.isEmpty()) {
                         Text(
@@ -456,7 +474,7 @@ fun AddClinicalOrderDialog(
                                     consultDoctorPhone = doc.phone
                                 },
                                 color = if (consultDoctorName == doc.name) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -478,7 +496,7 @@ fun AddClinicalOrderDialog(
                                             runCatching {
                                                 context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${doc.phone}")))
                                             }
-                                        }) {
+                                        }, modifier = Modifier.size(44.dp)) {
                                             Icon(Icons.Default.Phone, contentDescription = "Call Consultant", tint = MaterialTheme.colorScheme.primary)
                                         }
                                     }
@@ -487,29 +505,32 @@ fun AddClinicalOrderDialog(
                         }
                     }
 
-                    OutlinedTextField(
+                    ClinicalDoctorSelectField(
+                        label = if (ar) "الاستشاري الذي تم التواصل معه" else "Consultant Called",
                         value = consultDoctorName,
                         onValueChange = { consultDoctorName = it },
-                        label = { Text("Consultant Called") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        doctors = doctors,
+                        role = DoctorRole.CONSULTANT,
+                        specialty = consultSpecialty,
+                        onSelectDoctorWithPhone = { name, phone ->
+                            consultDoctorName = name
+                            consultDoctorPhone = phone
+                        }
                     )
 
-                    Text("Call Status", style = MaterialTheme.typography.labelMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        listOf("Not Called", "No Answer", "Answered — Will Visit", "Seen").forEach { st ->
-                            FilterChip(
-                                selected = consultCallOutcome == st,
-                                onClick = {
-                                    consultCallOutcome = st
-                                    if (st.startsWith("Answered") && consultAnsweredTime.isBlank()) {
-                                        consultAnsweredTime = ClinicalTimeUtils.formatTime24(System.currentTimeMillis())
-                                    }
-                                },
-                                label = { Text(st, style = MaterialTheme.typography.labelSmall) }
-                            )
-                        }
-                    }
+                    ClinicalSelectDropdown(
+                        label = if (ar) "حالة المكالمة" else "Call Status",
+                        options = CONSULT_OUTCOME_OPTIONS,
+                        selected = consultCallOutcome,
+                        onSelect = { st ->
+                            consultCallOutcome = st
+                            if (st.startsWith("Answered") && consultAnsweredTime.isBlank()) {
+                                consultAnsweredTime = ClinicalTimeUtils.formatTime24(System.currentTimeMillis())
+                            }
+                        },
+                        optionLabel = { L10n.t(it) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
                     if (consultCallOutcome.startsWith("Answered") || consultCallOutcome == "Seen") {
                         ClinicalTimeInputRow(
@@ -523,6 +544,7 @@ fun AddClinicalOrderDialog(
                             label = { Text("Expected Visit Time (e.g. 18:00)") },
                             placeholder = { Text("Or tap 'No fixed time' below") },
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                         FilterChip(
@@ -622,8 +644,9 @@ fun buildConsultWhatsAppMessage(
 }.trim()
 
 /**
- * Dedicated dialog to update an existing Consult (log No Answer -> call 2nd consultant, log Answered Time + ETA,
- * or share immediately to Ward Doctors WhatsApp Group!) OR update Blood Transfusion Start->End times / Lab Result.
+ * Full Edit & Update Dialog for any Clinical Order (Lab, Radiology, Blood, Consult):
+ * Now allows editing Title, Details, Urgency, Status (Select Menu), Consultant (Roster Picker), Call Outcome (Select Menu),
+ * Blood Transfusion Start->End times, and Results!
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -636,44 +659,77 @@ fun UpdateOrderDetailsDialog(
     onUpdate: (ClinicalOrderEntity) -> Unit,
     onNotifyCopied: (String) -> Unit
 ) {
+    val ar = L10n.isArabic
     val context = LocalContext.current
-    var status by remember { mutableStateOf(order.status) }
-    var resultSummary by remember { mutableStateOf(order.resultSummary) }
-    var isCritical by remember { mutableStateOf(order.isCriticalResult) }
-    var startTime by remember { mutableStateOf(order.startedAt?.let { ClinicalTimeUtils.formatTime24(it) } ?: "") }
-    var endTime by remember { mutableStateOf(order.completedAt?.let { ClinicalTimeUtils.formatTime24(it) } ?: "") }
+    var title by remember(order.id) { mutableStateOf(order.title) }
+    var details by remember(order.id) { mutableStateOf(order.details) }
+    var urgency by remember(order.id) { mutableStateOf(order.urgency) }
+    var status by remember(order.id) { mutableStateOf(order.status) }
+    var resultSummary by remember(order.id) { mutableStateOf(order.resultSummary) }
+    var isCritical by remember(order.id) { mutableStateOf(order.isCriticalResult) }
+    var startTime by remember(order.id) { mutableStateOf(order.startedAt?.let { ClinicalTimeUtils.formatTime24(it) } ?: "") }
+    var endTime by remember(order.id) { mutableStateOf(order.completedAt?.let { ClinicalTimeUtils.formatTime24(it) } ?: "") }
 
-    var consultDocName by remember { mutableStateOf(order.consultDoctorName) }
-    var consultDocPhone by remember { mutableStateOf(order.consultDoctorPhone) }
-    var consultOutcome by remember { mutableStateOf(order.consultCallOutcome.ifBlank { "Not Called" }) }
-    var consultAnsTime by remember { mutableStateOf(order.consultAnsweredAt?.let { ClinicalTimeUtils.formatTime24(it) } ?: "") }
-    var consultExpected by remember { mutableStateOf(order.consultExpectedVisit) }
+    var consultDocName by remember(order.id) { mutableStateOf(order.consultDoctorName) }
+    var consultDocPhone by remember(order.id) { mutableStateOf(order.consultDoctorPhone) }
+    var consultOutcome by remember(order.id) { mutableStateOf(order.consultCallOutcome.ifBlank { "Not Called" }) }
+    var consultAnsTime by remember(order.id) { mutableStateOf(order.consultAnsweredAt?.let { ClinicalTimeUtils.formatTime24(it) } ?: "") }
+    var consultExpected by remember(order.id) { mutableStateOf(order.consultExpectedVisit) }
 
-    val spec = Specialty.fromFlexible(order.title)
+    val spec = Specialty.fromFlexible(title)
     val backupConsultants = remember(doctors, spec) {
         doctors.filter { (it.role == DoctorRole.CONSULTANT || it.role == DoctorRole.ANESTHESIA) && it.specialty == spec }
             .ifEmpty { doctors.filter { it.role == DoctorRole.CONSULTANT } }
-            .take(6)
+            .take(5)
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.fillMaxWidth(0.94f),
         title = { Text("${order.category.shortLabel}: ${order.title}") },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 520.dp)
+                    .heightIn(max = 530.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Status", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    OrderStatus.entries.forEach { st ->
-                        FilterChip(selected = status == st, onClick = { status = st }, label = { Text(st.label) })
-                    }
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text(if (ar) "عنوان الطلب*" else "Order Title*") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = details,
+                    onValueChange = { details = it },
+                    label = { Text(if (ar) "التفاصيل / الملاحظات" else "Details / Clinical Indication") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ClinicalSelectDropdown(
+                        label = if (ar) "حالة الطلب" else "Status",
+                        options = OrderStatus.entries,
+                        selected = status,
+                        onSelect = { status = it },
+                        optionLabel = { L10n.t(it.label) },
+                        modifier = Modifier.weight(1.1f)
+                    )
+                    ClinicalSelectDropdown(
+                        label = if (ar) "الأولوية" else "Urgency",
+                        options = OrderUrgency.entries,
+                        selected = urgency,
+                        onSelect = { urgency = it },
+                        optionLabel = { L10n.t(it.label) },
+                        modifier = Modifier.weight(0.9f)
+                    )
                 }
 
                 if (order.category == OrderCategory.BLOOD) {
@@ -685,7 +741,18 @@ fun UpdateOrderDetailsDialog(
 
                 if (order.category == OrderCategory.CONSULT) {
                     HorizontalDivider()
-                    Text("Switch / Call Backup Consultant", style = MaterialTheme.typography.labelLarge)
+                    ClinicalDoctorSelectField(
+                        label = if (ar) "الاستشاري المسؤول عن العرض" else "Consultant",
+                        value = consultDocName,
+                        onValueChange = { consultDocName = it },
+                        doctors = doctors,
+                        role = DoctorRole.CONSULTANT,
+                        specialty = spec,
+                        onSelectDoctorWithPhone = { name, phone ->
+                            consultDocName = name
+                            consultDocPhone = phone
+                        }
+                    )
                     backupConsultants.forEach { doc ->
                         Surface(
                             onClick = {
@@ -693,7 +760,7 @@ fun UpdateOrderDetailsDialog(
                                 consultDocPhone = doc.phone
                             },
                             color = if (consultDocName == doc.name) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -711,7 +778,7 @@ fun UpdateOrderDetailsDialog(
                                         runCatching {
                                             context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${doc.phone}")))
                                         }
-                                    }) {
+                                    }, modifier = Modifier.size(44.dp)) {
                                         Icon(Icons.Default.Phone, contentDescription = "Dial", tint = MaterialTheme.colorScheme.primary)
                                     }
                                 }
@@ -719,22 +786,20 @@ fun UpdateOrderDetailsDialog(
                         }
                     }
 
-                    Text("Call Outcome", style = MaterialTheme.typography.labelMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        listOf("Not Called", "No Answer", "Answered — Will Visit", "Seen").forEach { oc ->
-                            FilterChip(
-                                selected = consultOutcome == oc,
-                                onClick = {
-                                    consultOutcome = oc
-                                    if (oc.startsWith("Answered") && consultAnsTime.isBlank()) {
-                                        consultAnsTime = ClinicalTimeUtils.formatTime24(System.currentTimeMillis())
-                                    }
-                                    if (oc == "Seen") status = OrderStatus.COMPLETED
-                                },
-                                label = { Text(oc, style = MaterialTheme.typography.labelSmall) }
-                            )
-                        }
-                    }
+                    ClinicalSelectDropdown(
+                        label = if (ar) "نتيجة الاتصال" else "Call Outcome",
+                        options = CONSULT_OUTCOME_OPTIONS,
+                        selected = if (consultOutcome in CONSULT_OUTCOME_OPTIONS) consultOutcome else "Not Called",
+                        onSelect = { oc ->
+                            consultOutcome = oc
+                            if (oc.startsWith("Answered") && consultAnsTime.isBlank()) {
+                                consultAnsTime = ClinicalTimeUtils.formatTime24(System.currentTimeMillis())
+                            }
+                            if (oc == "Seen") status = OrderStatus.COMPLETED
+                        },
+                        optionLabel = { L10n.t(it) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
                     ClinicalTimeInputRow("Time Answered", consultAnsTime, { consultAnsTime = it }, allowEmpty = true)
                     OutlinedTextField(
@@ -742,6 +807,7 @@ fun UpdateOrderDetailsDialog(
                         onValueChange = { consultExpected = it },
                         label = { Text("Expected Visit Time (e.g. 17:30)") },
                         singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
                     FilterChip(
@@ -752,6 +818,7 @@ fun UpdateOrderDetailsDialog(
 
                     // 1-Tap Copy / Share to Ward Doctors WhatsApp Group!
                     val previewOrder = order.copy(
+                        title = title.trim().ifBlank { order.title },
                         consultDoctorName = consultDocName,
                         consultCallOutcome = consultOutcome,
                         consultAnsweredAt = ClinicalTimeUtils.parseClinicalTime(consultAnsTime),
@@ -794,6 +861,7 @@ fun UpdateOrderDetailsDialog(
                     onValueChange = { resultSummary = it },
                     label = { Text(if (order.category == OrderCategory.CONSULT) "Consultant Recommendations / Note" else "Result / Report Summary") },
                     minLines = 2,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(
@@ -807,27 +875,33 @@ fun UpdateOrderDetailsDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                val now = System.currentTimeMillis()
-                val stMs = ClinicalTimeUtils.parseClinicalTime(startTime, now)
-                val endMs = if (stMs != null) ClinicalTimeUtils.parseEndTimeAfter(endTime, stMs, now) else null
-                val ansMs = ClinicalTimeUtils.parseClinicalTime(consultAnsTime, now)
-                onUpdate(
-                    order.copy(
-                        status = status,
-                        resultSummary = resultSummary.trim(),
-                        isCriticalResult = isCritical,
-                        startedAt = stMs ?: order.startedAt,
-                        completedAt = endMs ?: order.completedAt,
-                        consultDoctorName = consultDocName.trim(),
-                        consultDoctorPhone = consultDocPhone.trim(),
-                        consultCallOutcome = consultOutcome,
-                        consultAnsweredAt = ansMs ?: order.consultAnsweredAt,
-                        consultExpectedVisit = consultExpected.trim()
+            TextButton(
+                enabled = title.isNotBlank(),
+                onClick = {
+                    val now = System.currentTimeMillis()
+                    val stMs = ClinicalTimeUtils.parseClinicalTime(startTime, now)
+                    val endMs = if (stMs != null) ClinicalTimeUtils.parseEndTimeAfter(endTime, stMs, now) else null
+                    val ansMs = ClinicalTimeUtils.parseClinicalTime(consultAnsTime, now)
+                    onUpdate(
+                        order.copy(
+                            title = title.trim(),
+                            details = details.trim(),
+                            urgency = urgency,
+                            status = status,
+                            resultSummary = resultSummary.trim(),
+                            isCriticalResult = isCritical,
+                            startedAt = stMs ?: order.startedAt,
+                            completedAt = endMs ?: order.completedAt,
+                            consultDoctorName = consultDocName.trim(),
+                            consultDoctorPhone = consultDocPhone.trim(),
+                            consultCallOutcome = consultOutcome,
+                            consultAnsweredAt = ansMs ?: order.consultAnsweredAt,
+                            consultExpectedVisit = consultExpected.trim()
+                        )
                     )
-                )
-                onDismiss()
-            }) { Text("Update") }
+                    onDismiss()
+                }
+            ) { Text(if (ar) "حفظ التعديل" else "Update") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )

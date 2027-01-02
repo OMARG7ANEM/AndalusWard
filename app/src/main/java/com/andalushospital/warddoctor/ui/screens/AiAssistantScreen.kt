@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -114,19 +115,32 @@ fun AiAssistantScreen(
     val prefs by viewModel.sessionPrefs.collectAsState()
     val activeFloor by viewModel.activeFloor.collectAsState()
     val charts by viewModel.activeFloorCharts.collectAsState()
+    val doctors by viewModel.doctors.collectAsState()
+    val savedConsultantSchedule by viewModel.savedConsultantSchedule.collectAsState()
     val aiState by viewModel.aiState.collectAsState()
 
+    var isOnline by remember { mutableStateOf(com.andalushospital.warddoctor.ai.AiNetworkStack.isNetworkAvailable(context)) }
+    LaunchedEffect(Unit) {
+        isOnline = com.andalushospital.warddoctor.ai.AiNetworkStack.isNetworkAvailable(context)
+        if (isOnline) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.andalushospital.warddoctor.ai.ResilientAiDns.prefetchAiHosts()
+            }
+        }
+    }
+
     var activeMode by rememberSaveable(initialMode) { mutableIntStateOf(initialMode.coerceIn(0, 2)) } // 0 = Voice, 1 = Paper Scanner, 2 = Text
+    var consultFocusMode by rememberSaveable { mutableStateOf(false) }
     val scannedUris = remember { mutableStateListOf<Uri>() }
     var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
     var paperNote by rememberSaveable { mutableStateOf("") }
     var manualText by remember { mutableStateOf("") }
 
-    // Voice recorder state
+    // Voice recorder state with smooth 24-bar amplitude history
     val recorder = remember { VoiceRecorderHelper(context) }
     var isRecording by remember { mutableStateOf(false) }
     var recordSeconds by remember { mutableIntStateOf(0) }
-    val waveBars = remember { mutableStateListOf(0.2f, 0.35f, 0.5f, 0.3f, 0.6f, 0.4f, 0.25f, 0.45f, 0.3f) }
+    val waveBars = remember { mutableStateListOf(*Array(24) { 0.22f }) }
     var voiceError by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
@@ -138,11 +152,11 @@ fun AiAssistantScreen(
             recordSeconds = 0
             var ticks = 0
             while (isRecording) {
-                delay(150)
+                delay(75)
                 ticks++
-                if (ticks % 7 == 0) recordSeconds++
+                if (ticks % 13 == 0) recordSeconds++
                 val amp = recorder.getNormalizedAmplitude()
-                waveBars.removeAt(0)
+                if (waveBars.isNotEmpty()) waveBars.removeAt(0)
                 waveBars.add(amp)
             }
         }
@@ -171,8 +185,20 @@ fun AiAssistantScreen(
         }
     }
 
-    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(5)) { uris ->
+    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(6)) { uris ->
         scannedUris.addAll(uris)
+    }
+
+    val pdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            scannedUris.add(uri)
+        }
     }
 
     Column(
@@ -241,6 +267,32 @@ fun AiAssistantScreen(
                     .padding(horizontal = 16.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                if (!isOnline) {
+                    val arNet = com.andalushospital.warddoctor.ui.i18n.L10n.isArabic
+                    Surface(
+                        onClick = { isOnline = com.andalushospital.warddoctor.ai.AiNetworkStack.isNetworkAvailable(context) },
+                        color = ClinicalPalette.watchBg,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, ClinicalPalette.watchFg.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = ClinicalPalette.watchFg, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = if (arNet) "لا يوجد اتصال بالإنترنت حالياً — تأكد من الشبكة ثم اضغط للتحديث"
+                                else "Device appears offline — check Wi-Fi/cellular data, then tap to recheck",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ClinicalPalette.watchFg
+                            )
+                        }
+                    }
+                }
+
                 // 1-Tap Active AI Provider Bar (or compact 30s Free Setup CTA if unconfigured)
                 ActiveAiProviderBar(
                     prefs = prefs,
@@ -258,9 +310,29 @@ fun AiAssistantScreen(
                         onCancel = { viewModel.cancelAiRequest() },
                         defaultExpandedWhenIdle = false
                     )
+                    // Keep thumbnail previews visible during verification so doctor can zoom original paper side-by-side!
+                    if (scannedUris.isNotEmpty()) {
+                        com.andalushospital.warddoctor.ui.components.ImageThumbnailPreviewRow(
+                            uris = scannedUris,
+                            onRemoveAt = null
+                        )
+                    }
                     com.andalushospital.warddoctor.ui.components.OrganizedAiConfirmationPanel(
                         extraction = extraction,
                         activeFloorCharts = charts,
+                        doctors = doctors,
+                        savedConsultantSchedule = savedConsultantSchedule,
+                        chatTurns = aiState.chatTurns,
+                        isRefiningOrAuditing = aiState.isRefiningOrAuditing || aiState.isLoading,
+                        onAudit120 = { currentDraft ->
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            viewModel.reVerifyCurrentExtraction(currentDraft)
+                        },
+                        onSendChatRefinement = { instruction, currentDraft ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.chatRefineCurrentExtraction(instruction, currentDraft)
+                        },
+                        onToast = { viewModel.showMessage(it) },
                         onConfirmApply = { verifiedUpdates ->
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             viewModel.applyVerifiedAiUpdates(verifiedUpdates, extraction.sourceMode)
@@ -307,67 +379,21 @@ fun AiAssistantScreen(
                     )
                 }
 
-                when (activeMode) {
-                    0 -> {
-                        // ==================== BILINGUAL VOICE DICTATION ====================
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                            shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                Text(
-                                    "Arabic + English Ward Voice Command",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    "Speak naturally in Egyptian Arabic with English medical terms. Mention the room number or patient name and exact times — you can even dictate multiple rooms in one recording!",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-
-                                // Live Audio Waveform Visualizer
-                                Row(
-                                    modifier = Modifier.height(48.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    waveBars.forEach { level ->
-                                        val barH = if (isRecording) (10 + level * 36).dp else 8.dp
-                                        Box(
-                                            modifier = Modifier
-                                                .width(6.dp)
-                                                .height(barH)
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .background(
-                                                    if (isRecording) MaterialTheme.colorScheme.primary
-                                                    else MaterialTheme.colorScheme.outlineVariant
-                                                )
-                                        )
-                                    }
-                                }
-
-                                if (isRecording) {
-                                    val mins = recordSeconds / 60
-                                    val secs = recordSeconds % 60
-                                    Text(
-                                        text = "Recording %02d:%02d — Tap Stop to Extract".format(mins, secs),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = ClinicalPalette.criticalFg,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-
-                                // Big Record / Stop Mic Button
-                                Surface(
-                                    onClick = {
+                androidx.compose.animation.AnimatedContent(
+                    targetState = activeMode,
+                    label = "ai_mode_transition"
+                ) { modeTab ->
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        when (modeTab) {
+                            0 -> {
+                                // ==================== PIXELPLAYER EXPRESSIVE VOICE STUDIO ====================
+                                com.andalushospital.warddoctor.ui.components.ExpressiveVoiceStudioCard(
+                                    isRecording = isRecording,
+                                    recordSeconds = recordSeconds,
+                                    waveBars = waveBars,
+                                    consultFocusMode = consultFocusMode,
+                                    onConsultFocusChange = { consultFocusMode = it },
+                                    onToggleRecord = {
                                         if (!isRecording) {
                                             val hasPerm = ContextCompat.checkSelfPermission(
                                                 context, Manifest.permission.RECORD_AUDIO
@@ -375,6 +401,7 @@ fun AiAssistantScreen(
                                             if (hasPerm) {
                                                 recorder.startRecording().fold(
                                                     onSuccess = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                         isRecording = true
                                                         voiceError = null
                                                     },
@@ -385,10 +412,15 @@ fun AiAssistantScreen(
                                             }
                                         } else {
                                             isRecording = false
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             recorder.stopRecordingAndReadBytes().fold(
                                                 onSuccess = { bytes ->
                                                     if (bytes.isNotEmpty()) {
-                                                        viewModel.processVoiceDictation(bytes, focusRoomNumber)
+                                                        viewModel.processVoiceDictation(
+                                                            audioBytes = bytes,
+                                                            focusRoomNumber = focusRoomNumber,
+                                                            consultFocusMode = consultFocusMode
+                                                        )
                                                     } else {
                                                         voiceError = "Recording was empty — try holding slightly longer."
                                                     }
@@ -397,269 +429,270 @@ fun AiAssistantScreen(
                                             )
                                         }
                                     },
-                                    shape = CircleShape,
-                                    color = if (isRecording) ClinicalPalette.criticalFg else MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                                    shadowElevation = 6.dp,
-                                    modifier = Modifier.size(84.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            if (isRecording) Icons.Default.Stop else Icons.Default.Mic,
-                                            contentDescription = if (isRecording) "Stop Recording" else "Start Recording",
-                                            modifier = Modifier.size(38.dp)
-                                        )
-                                    }
-                                }
-
-                                if (isRecording) {
-                                    TextButton(onClick = {
+                                    onCancelRecord = {
                                         isRecording = false
                                         recorder.cancelRecording()
-                                    }) { Text("Cancel Recording") }
-                                }
-                            }
-                        }
-
-                        // Practical Examples Box
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Examples you can say naturally:", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                                Text(
-                                    "• \"غرفة 501 عم أحمد ضغطه 160 على 95 والـ SpO2 أربعة وتسعين والجلاسكو 15، كلمت دكتور خالد الساعة 3 قال ندي Lasix 40mg IV once ونعمل Troponin ونتابع الضغط بعد ساعة\"",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    "• \"غرفة 504 طارق طلع من العمليات الساعة اتنين ونص الضهر، والدكتور كتب Ceftriaxone 1g IV q12h و Perfalgan q8h في الـ Drug Sheet\"",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    "• \"غرفة 506 أخد كيس دم من الساعة 4 لحد الساعة 6 ونص من غير أي complications\"",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-
-                    1 -> {
-                        // ==================== HANDWRITTEN PAPER HANDOVER / ORDER SCANNER ====================
-                        val ar = com.andalushospital.warddoctor.ui.i18n.L10n.isArabic
-                        var selectedPaperSkillId by rememberSaveable {
-                            mutableStateOf(com.andalushospital.warddoctor.ai.HospitalPaperSkill.AUTO_DETECT.id)
-                        }
-                        val selectedPaperSkill = com.andalushospital.warddoctor.ai.HospitalPaperSkill.fromId(selectedPaperSkillId)
-
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                            shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Text(
-                                    "Handwritten Paper Handover & Sheet Scanner",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    if (ar) "اختر نوع الورقة (أو اتركه كشف تلقائي) — مهارات مستشفى الأندلس المدمجة تمنع الخلط بين الاستشاري والنائب والطبيب المُسلِّم."
-                                    else "Pick a Paper Skill (or leave Auto-Detect) — built-in Al-Andalus form rules prevent mixing up Consultant, Resident & Shift Handover doctors.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-
-                                // 1-Tap Al-Andalus Hospital Paper Skill Selector Chips
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = if (ar) "مهارة قراءة الورقة (Paper Skill):" else "Hospital Paper Skill:",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    androidx.compose.foundation.lazy.LazyRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        items(com.andalushospital.warddoctor.ai.HospitalPaperSkill.entries.size) { idx ->
-                                            val skill = com.andalushospital.warddoctor.ai.HospitalPaperSkill.entries[idx]
-                                            FilterChip(
-                                                selected = selectedPaperSkill == skill,
-                                                onClick = {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    selectedPaperSkillId = skill.id
-                                                },
-                                                label = {
-                                                    Text(
-                                                        text = if (ar) skill.labelAr else skill.labelEn,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = if (selectedPaperSkill == skill) FontWeight.Bold else FontWeight.Medium
-                                                    )
-                                                }
-                                            )
-                                        }
                                     }
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Default.AutoAwesome,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Text(
-                                                text = if (ar) selectedPaperSkill.shortHintAr else selectedPaperSkill.shortHintEn,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                    FilledTonalButton(
-                                        onClick = {
-                                            runCatching {
-                                                val uri = ImagePrepHelper.createCameraCaptureUri(context)
-                                                pendingCameraUriStr = uri.toString()
-                                                cameraLauncher.launch(uri)
-                                            }.onFailure { err ->
-                                                voiceError = if (ar)
-                                                    "تعذر فتح الكاميرا — جرب الاختيار من المعرض (${err.localizedMessage ?: "Camera"})"
-                                                else "Could not open camera — try Gallery (${err.localizedMessage ?: "Camera"})"
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Capture Page")
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("From Gallery")
-                                    }
-                                }
-
-                                // Optional context note for the AI (e.g. "ورقة دخول غرفة 615" or leave empty)
-                                OutlinedTextField(
-                                    value = paperNote,
-                                    onValueChange = { paperNote = it },
-                                    label = {
-                                        Text(
-                                            if (ar) "ملاحظة للذكاء الاصطناعي عن الورقة (اختياري)"
-                                            else "Note for AI about this sheet (optional)"
-                                        )
-                                    },
-                                    placeholder = {
-                                        Text(
-                                            if (ar) "مثال: غرفة 615 / حالة أ.د هاني الصادق / أوامر بعد العملية..."
-                                            else "e.g. Room 615 / Dr. Hany case / Post-Op orders..."
-                                        )
-                                    },
-                                    minLines = 1,
-                                    maxLines = 3,
-                                    modifier = Modifier.fillMaxWidth()
                                 )
 
-                                if (scannedUris.isNotEmpty()) {
-                                    Text(
-                                        "${scannedUris.size} page(s) ready for precision OCR:",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    scannedUris.forEachIndexed { idx, uri ->
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.surface,
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Text(
-                                                    "Page ${idx + 1} (${uri.lastPathSegment?.takeLast(22) ?: "Image"})",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                                IconButton(onClick = { scannedUris.removeAt(idx) }, modifier = Modifier.size(48.dp)) {
-                                                    Icon(Icons.Default.Delete, contentDescription = "Remove", modifier = Modifier.size(20.dp))
-                                                }
-                                            }
-                                        }
-                                    }
-                                    Button(
-                                        enabled = !aiState.isLoading,
-                                        onClick = {
-                                            viewModel.scanHandwrittenSheetUris(
-                                                uris = scannedUris.toList(),
-                                                focusRoomNumber = focusRoomNumber,
-                                                doctorNote = paperNote.trim(),
-                                                paperSkill = selectedPaperSkill
-                                            )
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Analyze ${scannedUris.size} Sheet(s) with High-Precision AI")
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    2 -> {
-                        // ==================== PASTE / TYPE CLINICAL HANDOVER TEXT ====================
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                            shape = RoundedCornerShape(20.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("Paste WhatsApp Handover or Quick Notes", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                OutlinedTextField(
-                                    value = manualText,
-                                    onValueChange = { manualText = it },
-                                    label = { Text("Arabic / English clinical notes...") },
-                                    placeholder = { Text("e.g. Room 501 BP 150/90 GCS 15, gave Perfalgan 1g IV once @14:15, pending CBC...") },
-                                    minLines = 5,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Button(
-                                    enabled = manualText.isNotBlank() && !aiState.isLoading,
-                                    onClick = { viewModel.processClinicalTextNote(manualText, focusRoomNumber) },
+                                // Practical Examples Box
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    shape = RoundedCornerShape(18.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Extract Structured Orders & Events")
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            if (consultFocusMode) "أمثلة تسجيل طلب عرض للواتساب:" else "Examples you can say naturally:",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        if (consultFocusMode) {
+                                            Text(
+                                                "• \"محتاج عرض باطنة لغرفة 612\" ← يفتحلك استشاريي الباطنة اليوم بالترتيب بأرقامهم ويجهزلك صيغة الجروب!",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                "• \"مطلوب عرض قلب وعمل إيكو قبل العملية لغرفة 604 هدى مصطفى وكلمت دكتور أمجد لبيب وقال هيمر خلال ساعة\"",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        } else {
+                                            Text(
+                                                "• \"غرفة 501 عم أحمد ضغطه 160 على 95 والـ SpO2 أربعة وتسعين والجلاسكو 15، كلمت دكتور خالد الساعة 3 قال ندي Lasix 40mg IV once ونعمل Troponin ونتابع الضغط بعد ساعة\"",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                "• \"غرفة 504 طارق طلع من العمليات الساعة اتنين ونص الضهر، والدكتور كتب Ceftriaxone 1g IV q12h و Perfalgan q8h في الـ Drug Sheet\"",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            1 -> {
+                                // ==================== HANDWRITTEN PAPER HANDOVER / ORDER SCANNER ====================
+                                val ar = com.andalushospital.warddoctor.ui.i18n.L10n.isArabic
+                                var selectedPaperSkillId by rememberSaveable {
+                                    mutableStateOf(com.andalushospital.warddoctor.ai.HospitalPaperSkill.AUTO_DETECT.id)
+                                }
+                                val selectedPaperSkill = com.andalushospital.warddoctor.ai.HospitalPaperSkill.fromId(selectedPaperSkillId)
+
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                                    shape = RoundedCornerShape(24.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Text(
+                                            "Handwritten Paper Handover & Sheet Scanner",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            if (ar) "اختر نوع الورقة (أو اتركه كشف تلقائي) — مهارات مستشفى الأندلس المدمجة تمنع الخلط بين الاستشاري والنائب وتفهم الخط الصعب."
+                                            else "Pick a Paper Skill (or leave Auto-Detect) — built-in Al-Andalus form rules prevent mixing up Consultant, Resident & messy cursive handwriting.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+
+                                        // 1-Tap Al-Andalus Hospital Paper Skill Selector Chips
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(
+                                                text = if (ar) "مهارة قراءة الورقة (Paper Skill):" else "Hospital Paper Skill:",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                            androidx.compose.foundation.lazy.LazyRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                items(com.andalushospital.warddoctor.ai.HospitalPaperSkill.entries.size) { idx ->
+                                                    val skill = com.andalushospital.warddoctor.ai.HospitalPaperSkill.entries[idx]
+                                                    FilterChip(
+                                                        selected = selectedPaperSkill == skill,
+                                                        onClick = {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            selectedPaperSkillId = skill.id
+                                                        },
+                                                        label = {
+                                                            Text(
+                                                                text = if (ar) skill.labelAr else skill.labelEn,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = if (selectedPaperSkill == skill) FontWeight.Bold else FontWeight.Medium
+                                                            )
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                                                shape = RoundedCornerShape(14.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.AutoAwesome,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                    Text(
+                                                        text = if (ar) selectedPaperSkill.shortHintAr else selectedPaperSkill.shortHintEn,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    runCatching {
+                                                        val uri = ImagePrepHelper.createCameraCaptureUri(context)
+                                                        pendingCameraUriStr = uri.toString()
+                                                        cameraLauncher.launch(uri)
+                                                    }.onFailure { err ->
+                                                        voiceError = if (ar)
+                                                            "تعذر فتح الكاميرا — جرب الاختيار من المعرض (${err.localizedMessage ?: "Camera"})"
+                                                        else "Could not open camera — try Gallery (${err.localizedMessage ?: "Camera"})"
+                                                    }
+                                                },
+                                                shape = CircleShape,
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                                modifier = Modifier.weight(1.22f)
+                                            ) {
+                                                Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Capture Page", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                                },
+                                                shape = CircleShape,
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                                modifier = Modifier.weight(1.0f)
+                                            ) {
+                                                Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Gallery", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+                                            }
+                                            OutlinedButton(
+                                                onClick = { pdfLauncher.launch(arrayOf("application/pdf")) },
+                                                shape = CircleShape,
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                                                modifier = Modifier.weight(0.65f)
+                                            ) {
+                                                Text("PDF", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+                                            }
+                                        }
+
+                                        // Optional context note for the AI
+                                        OutlinedTextField(
+                                            value = paperNote,
+                                            onValueChange = { paperNote = it },
+                                            label = {
+                                                Text(
+                                                    if (ar) "ملاحظة للذكاء الاصطناعي عن الورقة (اختياري)"
+                                                    else "Note for AI about this sheet (optional)"
+                                                )
+                                            },
+                                            placeholder = {
+                                                Text(
+                                                    if (ar) "مثال: غرفة 615 / حالة أ.د هاني الصادق / أوامر بعد العملية..."
+                                                    else "e.g. Room 615 / Dr. Hany case / Post-Op orders..."
+                                                )
+                                            },
+                                            shape = RoundedCornerShape(14.dp),
+                                            minLines = 1,
+                                            maxLines = 3,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+
+                                        // REAL CROPPED IMAGE / PDF THUMBNAIL PREVIEW GALLERY + PINCH-TO-ZOOM!
+                                        if (scannedUris.isNotEmpty()) {
+                                            com.andalushospital.warddoctor.ui.components.ImageThumbnailPreviewRow(
+                                                uris = scannedUris,
+                                                onRemoveAt = { idx ->
+                                                    if (idx in scannedUris.indices) scannedUris.removeAt(idx)
+                                                }
+                                            )
+                                            Button(
+                                                enabled = !aiState.isLoading,
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    viewModel.scanHandwrittenSheetUris(
+                                                        uris = scannedUris.toList(),
+                                                        focusRoomNumber = focusRoomNumber,
+                                                        doctorNote = paperNote.trim(),
+                                                        paperSkill = selectedPaperSkill
+                                                    )
+                                                },
+                                                shape = CircleShape,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(50.dp)
+                                            ) {
+                                                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Analyze ${scannedUris.size} Sheet(s) with High-Precision AI", fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            2 -> {
+                                // ==================== PASTE / TYPE CLINICAL HANDOVER TEXT ====================
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                                    shape = RoundedCornerShape(24.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text("Paste WhatsApp Handover or Quick Notes", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        OutlinedTextField(
+                                            value = manualText,
+                                            onValueChange = { manualText = it },
+                                            label = { Text("Arabic / English clinical notes...") },
+                                            placeholder = { Text("e.g. Room 501 BP 150/90 GCS 15, gave Perfalgan 1g IV once @14:15, pending CBC...") },
+                                            shape = RoundedCornerShape(16.dp),
+                                            minLines = 5,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Button(
+                                            enabled = manualText.isNotBlank() && !aiState.isLoading,
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                viewModel.processClinicalTextNote(manualText, focusRoomNumber)
+                                            },
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(50.dp)
+                                        ) {
+                                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Extract Structured Orders & Events", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -318,6 +318,20 @@ class WardRepository(private val db: AndalusDatabase) {
         return id
     }
 
+    suspend fun updateVitalSign(vital: VitalSignEntity) {
+        val assessment = News2Calculator.evaluate(vital)
+        val enriched = vital.copy(news2Score = assessment.totalScore)
+        vitalDao.update(enriched)
+        patientDao.getPatientById(vital.patientId)?.let { patient ->
+            patientDao.update(
+                patient.copy(
+                    vitalsChartUpdated = vital.isPaperCharted || patient.vitalsChartUpdated,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
     suspend fun toggleVitalPaperCharted(vital: VitalSignEntity) {
         vitalDao.update(vital.copy(isPaperCharted = !vital.isPaperCharted))
     }
@@ -325,6 +339,8 @@ class WardRepository(private val db: AndalusDatabase) {
     suspend fun deleteVitalSign(vital: VitalSignEntity) = vitalDao.delete(vital)
 
     suspend fun addMedication(med: MedicationEntity): Long = medDao.insert(med)
+
+    suspend fun updateMedication(med: MedicationEntity) = medDao.update(med)
 
     suspend fun toggleMedicationPaperCharted(med: MedicationEntity) {
         medDao.update(med.copy(isWrittenOnPaperSheet = !med.isWrittenOnPaperSheet))
@@ -371,6 +387,8 @@ class WardRepository(private val db: AndalusDatabase) {
     suspend fun deleteClinicalOrder(order: ClinicalOrderEntity) = orderDao.delete(order)
 
     suspend fun logClinicalEvent(event: ClinicalEventEntity): Long = eventDao.insert(event)
+
+    suspend fun updateClinicalEvent(event: ClinicalEventEntity) = eventDao.update(event)
 
     suspend fun deleteClinicalEvent(event: ClinicalEventEntity) = eventDao.delete(event)
 
@@ -478,6 +496,8 @@ class WardRepository(private val db: AndalusDatabase) {
     }
 
     suspend fun addTask(task: WardTaskEntity): Long = taskDao.insert(task)
+
+    suspend fun updateTask(task: WardTaskEntity) = taskDao.update(task)
 
     suspend fun toggleTaskCompleted(task: WardTaskEntity) {
         val next = !task.isCompleted

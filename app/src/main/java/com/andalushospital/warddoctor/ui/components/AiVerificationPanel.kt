@@ -78,12 +78,20 @@ import com.andalushospital.warddoctor.ui.theme.ClinicalPalette
 fun OrganizedAiConfirmationPanel(
     extraction: AiExtractionResult,
     activeFloorCharts: List<PatientFullChart>,
+    doctors: List<com.andalushospital.warddoctor.data.entity.DoctorEntity> = emptyList(),
+    savedConsultantSchedule: com.andalushospital.warddoctor.domain.SavedConsultantSchedule = com.andalushospital.warddoctor.domain.SavedConsultantSchedule(),
+    chatTurns: List<com.andalushospital.warddoctor.ai.AiChatTurn> = emptyList(),
+    isRefiningOrAuditing: Boolean = false,
+    onAudit120: ((AiExtractionResult) -> Unit)? = null,
+    onSendChatRefinement: ((String, AiExtractionResult) -> Unit)? = null,
+    onToast: ((String) -> Unit)? = null,
     onConfirmApply: (List<AiRoomUpdate>) -> Unit,
     onDiscard: () -> Unit
 ) {
     val ar = L10n.isArabic
     val haptic = LocalHapticFeedback.current
     val editableUpdates = remember(extraction) { mutableStateListOf(*extraction.roomUpdates.toTypedArray()) }
+    val initialPaperResidents = remember(extraction) { extraction.roomUpdates.map { it.residentDoctor } }
     val selectedRoomFlags = remember(extraction) { mutableStateListOf(*Array(extraction.roomUpdates.size) { true }) }
 
     // Granular per-section & per-item approval flags: key = "r{roomIdx}_{section}_{itemIdx}" -> Boolean
@@ -96,6 +104,8 @@ fun OrganizedAiConfirmationPanel(
 
     var showTranscript by remember(extraction) { mutableStateOf(false) }
     val activeByRoom = remember(activeFloorCharts) { activeFloorCharts.associateBy { it.patient.roomNumber } }
+
+    fun currentEditedExtraction(): AiExtractionResult = extraction.copy(roomUpdates = editableUpdates.toList())
 
     // Helper: prune an AiRoomUpdate to ONLY the sections & individual items the doctor approved!
     fun buildApprovedUpdate(roomIdx: Int, u: AiRoomUpdate): AiRoomUpdate {
@@ -193,14 +203,14 @@ fun OrganizedAiConfirmationPanel(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // 1. HEADER CONFIRMATION BANNER + QUICK TOTALS
+        // 1. HEADER CONFIRMATION BANNER + 120% SELF-AUDIT SCORE + 1-TAP RE-VERIFY BUTTON
         Surface(
             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(20.dp),
             border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -214,15 +224,51 @@ fun OrganizedAiConfirmationPanel(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            if (ar) "كل تفصيلة مترتبة ومقسّمة بوضوح — تقدر تعدّل الغرفة أو الاسم أو الدكتور، وتلغي علامة ✓ من أي بند مش عايز تضيفه."
-                            else "Every extracted detail is neatly organized — edit Room/Name/Doctor or uncheck any section or item before saving.",
+                            if (ar) "تقدر تعدّل أي خانة بسهولة، أو تضغط (راجع 120%) للتدقيق التلقائي، أو تكلم الموديل بالأسفل ليعدل لك فوراً!"
+                            else "Edit any field freely, tap Re-Audit 120% for a deep double-check, or chat with AI below to refine!",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    extraction.selfAudit?.let { audit ->
+                        val conf = audit.confidencePercent.coerceIn(0, 100)
+                        ClinicalPill(
+                            text = if (ar) "دقة $conf%" else "$conf% IQ",
+                            containerColor = if (conf >= 90) ClinicalPalette.stableBg else ClinicalPalette.watchBg,
+                            contentColor = if (conf >= 90) ClinicalPalette.stableFg else ClinicalPalette.watchFg
+                        )
+                    }
                 }
 
-                // Quick Count Summary Chips
+                // Built-in Self-Audit Notes
+                extraction.selfAudit?.let { audit ->
+                    if (audit.verifiedSummaryAr.isNotBlank() || audit.correctionsMade.isNotEmpty() || audit.needsDoctorCheck.isNotEmpty()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                if (audit.verifiedSummaryAr.isNotBlank()) {
+                                    Text(
+                                        "🛡️ ${audit.verifiedSummaryAr}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ClinicalPalette.stableFg
+                                    )
+                                }
+                                audit.correctionsMade.forEach { fix ->
+                                    Text("✓ $fix", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+                                }
+                                audit.needsDoctorCheck.forEach { chk ->
+                                    Text("⚠️ $chk", style = MaterialTheme.typography.labelSmall, color = ClinicalPalette.criticalFg, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Quick Count Summary Chips + 1-Tap "راجع بدقة 120%" Self-Audit Button
                 val totalVitals = editableUpdates.sumOf { it.allVitals().size }
                 val totalMeds = editableUpdates.sumOf { it.medications.size }
                 val totalOrders = editableUpdates.sumOf { it.orders.size }
@@ -238,7 +284,94 @@ fun OrganizedAiConfirmationPanel(
                     if (totalOrders > 0) ClinicalPill(if (ar) "🧪 $totalOrders طلبات" else "🧪 $totalOrders Orders", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
                     if (totalTasks > 0) ClinicalPill(if (ar) "✅ $totalTasks مهام" else "✅ $totalTasks Tasks", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
                 }
+
+                if (onAudit120 != null) {
+                    androidx.compose.material3.FilledTonalButton(
+                        enabled = !isRefiningOrAuditing,
+                        onClick = { onAudit120(currentEditedExtraction()) },
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (isRefiningOrAuditing) {
+                                if (ar) "جاري المراجعة والتدقيق 120%..." else "Auditing 120%..."
+                            } else {
+                                if (ar) "🔍 راجع النتيجة مع الموديل بدقة 120% (Self-Audit)" else "🔍 Re-Audit 120% Against Original Sheet"
+                            },
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
+        }
+
+        // 1.5. INTERACTIVE CONSULT CALL LADDER + EXACT WHATSAPP GROUP COMPOSER (auto-shown whenever a Consult is detected!)
+        val detectedConsultDraft = remember(extraction, editableUpdates.toList(), activeByRoom) {
+            val explicit = extraction.consultRequest?.takeIf { it.hasContent }
+            if (explicit != null) {
+                val roomNum = explicit.roomNumber ?: editableUpdates.firstOrNull()?.roomNumber
+                val chartMatch = roomNum?.let { activeByRoom[it] }
+                explicit.copy(
+                    roomNumber = roomNum,
+                    patientName = explicit.patientName.ifBlank {
+                        editableUpdates.firstOrNull()?.patientName.orEmpty().ifBlank { chartMatch?.patient?.fullName.orEmpty() }
+                    },
+                    attendingDoctor = explicit.attendingDoctor.ifBlank {
+                        editableUpdates.firstOrNull()?.attendingDoctor.orEmpty().ifBlank { chartMatch?.patient?.attendingDoctorName.orEmpty() }
+                    },
+                    patientSpecialty = explicit.patientSpecialty.ifBlank {
+                        editableUpdates.firstOrNull()?.specialty.orEmpty().ifBlank { chartMatch?.displaySpecialty.orEmpty() }
+                    }
+                )
+            } else {
+                // Auto-synthesize if any room has a CONSULT order!
+                val pair = editableUpdates.firstNotNullOfOrNull { rm ->
+                    val ord = rm.orders.firstOrNull { it.category.equals("CONSULT", ignoreCase = true) }
+                    if (ord != null) rm to ord else null
+                }
+                if (pair != null) {
+                    val (rm, ord) = pair
+                    val chartMatch = rm.roomNumber?.let { activeByRoom[it] }
+                    com.andalushospital.warddoctor.ai.AiConsultRequestDraft(
+                        consultSpecialty = ord.title.removePrefix("عرض ").trim(),
+                        roomNumber = rm.roomNumber,
+                        patientName = rm.patientName.orEmpty().ifBlank { chartMatch?.patient?.fullName.orEmpty() },
+                        attendingDoctor = rm.attendingDoctor.orEmpty().ifBlank { chartMatch?.patient?.attendingDoctorName.orEmpty() },
+                        patientSpecialty = rm.specialty.orEmpty().ifBlank { chartMatch?.displaySpecialty.orEmpty() },
+                        reasonOrProcedure = ord.details
+                    )
+                } else null
+            }
+        }
+
+        if (detectedConsultDraft != null) {
+            ConsultEscalationWorkflowCard(
+                initialDraft = detectedConsultDraft,
+                savedConsultantSchedule = savedConsultantSchedule,
+                doctors = doctors,
+                onToast = { onToast?.invoke(it) },
+                onConsultUpdated = { contactedDoc, reply, _ ->
+                    // Automatically sync responding consultant back into the matching room's CONSULT order!
+                    if (contactedDoc.isNotBlank()) {
+                        val rmIdx = editableUpdates.indexOfFirst { it.roomNumber == detectedConsultDraft.roomNumber }
+                            .takeIf { it >= 0 } ?: 0
+                        if (rmIdx in editableUpdates.indices) {
+                            val rm = editableUpdates[rmIdx]
+                            val ordIdx = rm.orders.indexOfFirst { it.category.equals("CONSULT", ignoreCase = true) }
+                            if (ordIdx >= 0) {
+                                val updatedOrders = rm.orders.toMutableList()
+                                val orig = updatedOrders[ordIdx]
+                                val detailsCombined = listOfNotNull(
+                                    "تم التواصل مع $contactedDoc",
+                                    reply.takeIf { it.isNotBlank() }
+                                ).joinToString(" — ")
+                                updatedOrders[ordIdx] = orig.copy(details = detailsCombined)
+                                editableUpdates[rmIdx] = rm.copy(orders = updatedOrders)
+                            }
+                        }
+                    }
+                }
+            )
         }
 
         // 2. COLLAPSIBLE VERBATIM TRANSCRIPT / OCR READBACK (compact by default so organized cards sit above the fold!)
@@ -257,7 +390,7 @@ fun OrganizedAiConfirmationPanel(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            if (extraction.sourceMode == "VOICE_DICTATION") {
+                            if (extraction.sourceMode == "VOICE_DICTATION" || extraction.sourceMode == "VOICE_CONSULT") {
                                 if (ar) "🎙 نص التفريغ الصوتي الأصلي" else "🎙 Verbatim Voice Transcript"
                             } else {
                                 if (ar) "📄 القراءة الحرفية للورقة" else "📄 Verbatim Paper Readback"
@@ -301,15 +434,15 @@ fun OrganizedAiConfirmationPanel(
             }
         }
 
-        if (editableUpdates.isEmpty()) {
+        if (editableUpdates.isEmpty() && detectedConsultDraft == null) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    if (ar) "لم يتم استخراج بيانات غرف من هذه الصورة أو التسجيل. راجع النص الأصلي أعلاه أو التقط صورة أوضح."
-                    else "No structured room updates were extracted. Check the transcript above or try a clearer photo/recording.",
+                    if (ar) "لم يتم استخراج بيانات غرف من هذه الصورة أو التسجيل. راجع النص الأصلي أعلاه أو اطلب من الموديل في المحادثة بالأسفل."
+                    else "No structured room updates were extracted. Check the transcript above or use the refinement chat below.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(14.dp)
@@ -322,6 +455,7 @@ fun OrganizedAiConfirmationPanel(
             val roomChecked = selectedRoomFlags.getOrElse(idx) { true }
             val matchedChart = update.roomNumber?.let { activeByRoom[it] }
             val needsCheck = update.needsVerification
+            val initialPaperResident = initialPaperResidents.getOrNull(idx)
 
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -387,6 +521,7 @@ fun OrganizedAiConfirmationPanel(
                             label = { Text(if (ar) "غرفة" else "Room") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.width(82.dp)
                         )
                     }
@@ -404,58 +539,79 @@ fun OrganizedAiConfirmationPanel(
                             )
                         }
 
-                        // ===== SECTION 1: 👤 PATIENT IDENTITY, ATTENDING DOCTOR & CLINICAL STATUS =====
-                        if (update.hasIdentityOrStatusData) {
+                        // ===== SECTION 1: 👤 PATIENT IDENTITY, ATTENDING DOCTOR, SMART RESIDENT CHOICE & STATUS =====
+                        if (update.hasIdentityOrStatusData || matchedChart == null) {
                             var editExtraIdentity by remember(idx) { mutableStateOf(false) }
+                            val resolvedSpecialty = remember(update.specialty, matchedChart) {
+                                com.andalushospital.warddoctor.data.model.Specialty.fromFlexible(
+                                    update.specialty?.takeIf { it.isNotBlank() }
+                                        ?: matchedChart?.patient?.specialty?.label.orEmpty()
+                                )
+                            }
                             ConfirmSectionCard(
-                                title = if (ar) "👤 بيانات المريض والدكتور والحالة" else "👤 Patient Identity, Doctors & Status",
+                                title = if (ar) "👤 بيانات المريض والاستشاري والنائب" else "👤 Patient Identity, Consultant & Resident",
                                 checked = isChecked("r${idx}_identity"),
                                 onCheckedChange = { setChecked("r${idx}_identity", it) },
                                 accentColor = MaterialTheme.colorScheme.primary
                             ) {
-                                // Inline-editable top clinical fields (Name, Consultant, Resident, Diagnosis!)
                                 if (!update.patientName.isNullOrBlank() || matchedChart == null) {
                                     OutlinedTextField(
                                         value = update.patientName.orEmpty(),
                                         onValueChange = { editableUpdates[idx] = update.copy(patientName = it) },
                                         label = { Text(if (ar) "اسم المريض" else "Patient Name") },
                                         singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
-                                if (!update.attendingDoctor.isNullOrBlank() || !update.residentDoctor.isNullOrBlank() || matchedChart == null) {
-                                    OutlinedTextField(
-                                        value = update.attendingDoctor.orEmpty(),
-                                        onValueChange = { editableUpdates[idx] = update.copy(attendingDoctor = it) },
-                                        label = { Text(if (ar) "الاستشاري / الطبيب المعالج (الحالة تبعه)" else "Attending / Consultant") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedTextField(
-                                        value = update.residentDoctor.orEmpty(),
-                                        onValueChange = { editableUpdates[idx] = update.copy(residentDoctor = it) },
-                                        label = { Text(if (ar) "النائب (Resident)" else "Resident Doctor") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    if (!update.attendingDoctor.isNullOrBlank() || !update.residentDoctor.isNullOrBlank()) {
-                                        TextButton(
-                                            onClick = {
-                                                editableUpdates[idx] = update.copy(
-                                                    attendingDoctor = update.residentDoctor,
-                                                    attendingDoctorPhone = update.residentPhone,
-                                                    residentDoctor = update.attendingDoctor,
-                                                    residentPhone = update.attendingDoctorPhone
-                                                )
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                        ) {
-                                            Text(
-                                                if (ar) "⇄ تبديل الاستشاري ↔ النائب" else "⇄ Swap Consultant ↔ Resident",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold
+                                // Smart Doctor Select Fields (Consultant + Resident with Today's On-Call Resident vs Paper Signature chips!)
+                                ClinicalDoctorSelectField(
+                                    label = if (ar) "الاستشاري / الطبيب المعالج (الحالة تبعه)" else "Attending / Consultant",
+                                    value = update.attendingDoctor.orEmpty(),
+                                    onValueChange = { editableUpdates[idx] = update.copy(attendingDoctor = it.ifBlank { null }) },
+                                    doctors = doctors,
+                                    role = com.andalushospital.warddoctor.data.model.DoctorRole.CONSULTANT,
+                                    specialty = resolvedSpecialty,
+                                    onSelectDoctorWithPhone = { name, phone ->
+                                        editableUpdates[idx] = update.copy(
+                                            attendingDoctor = name,
+                                            attendingDoctorPhone = phone.ifBlank { update.attendingDoctorPhone }
+                                        )
+                                    }
+                                )
+                                ClinicalDoctorSelectField(
+                                    label = if (ar) "النائب (اختر نائب اليوم أو الممضي بالورقة)" else "Resident (Today's On-Call or Paper-Signed)",
+                                    value = update.residentDoctor.orEmpty(),
+                                    onValueChange = { editableUpdates[idx] = update.copy(residentDoctor = it.ifBlank { null }) },
+                                    doctors = doctors,
+                                    role = com.andalushospital.warddoctor.data.model.DoctorRole.RESIDENT,
+                                    specialty = resolvedSpecialty,
+                                    diagnosis = update.diagnosis.orEmpty().ifBlank { matchedChart?.patient?.primaryDiagnosis.orEmpty() },
+                                    paperSignedResidentName = initialPaperResident,
+                                    onSelectDoctorWithPhone = { name, phone ->
+                                        editableUpdates[idx] = update.copy(
+                                            residentDoctor = name,
+                                            residentPhone = phone.ifBlank { update.residentPhone }
+                                        )
+                                    }
+                                )
+                                if (!update.attendingDoctor.isNullOrBlank() || !update.residentDoctor.isNullOrBlank()) {
+                                    TextButton(
+                                        onClick = {
+                                            editableUpdates[idx] = update.copy(
+                                                attendingDoctor = update.residentDoctor,
+                                                attendingDoctorPhone = update.residentPhone,
+                                                residentDoctor = update.attendingDoctor,
+                                                residentPhone = update.attendingDoctorPhone
                                             )
-                                        }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            if (ar) "⇄ تبديل الاستشاري ↔ النائب" else "⇄ Swap Consultant ↔ Resident",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
                                 }
                                 if (!update.diagnosis.isNullOrBlank() || matchedChart == null) {
@@ -464,6 +620,7 @@ fun OrganizedAiConfirmationPanel(
                                         onValueChange = { editableUpdates[idx] = update.copy(diagnosis = it) },
                                         label = { Text(if (ar) "التشخيص الرئيسي" else "Primary Diagnosis") },
                                         maxLines = 3,
+                                        shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
@@ -1275,6 +1432,133 @@ fun OrganizedAiConfirmationPanel(
             }
         }
 
+        // 4.5. INTERACTIVE POST-READ REFINEMENT CHAT ("محادثة تعديل مباشر مع الذكاء الاصطناعي")
+        if (onSendChatRefinement != null) {
+            var chatInput by remember { mutableStateOf("") }
+            val quickRefinePrompts = remember(ar) {
+                if (ar) {
+                    listOf(
+                        "صحح اسم النائب من التوقيع أسفل الورقة",
+                        "تأكد من كل الأرقام والجرعات تاني",
+                        "ترجم أي تاسك للعربي",
+                        "جهّز صيغة عرض واتساب"
+                    )
+                } else {
+                    listOf(
+                        "Verify Resident from bottom signature",
+                        "Double-check all room numbers & doses",
+                        "Translate all tasks to Arabic",
+                        "Draft WhatsApp consult message"
+                    )
+                }
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (ar) "💬 محادثة تعديل مباشر مع الذكاء الاصطناعي" else "💬 Chat with AI to Refine Results",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isRefiningOrAuditing) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (ar) "قوله يعدل أي اسم أو جرعة أو يقرأ سطر خطه وحش تاني أو يجهز رسالة الواتساب — هيراجع الورقة الأصلية ويحدّث البوكس فوراً!"
+                        else "Tell the AI what to fix, re-read messy handwriting, or draft a WhatsApp consult — it re-checks the original photo/audio and updates live!",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    if (chatTurns.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            chatTurns.takeLast(6).forEach { turn ->
+                                Surface(
+                                    color = if (turn.isUser) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surface
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "${if (turn.isUser) (if (ar) "أنت: " else "You: ") else "AI: "}${turn.text}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (turn.isUser) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        quickRefinePrompts.forEach { suggestion ->
+                            FilterChip(
+                                selected = false,
+                                enabled = !isRefiningOrAuditing,
+                                onClick = { onSendChatRefinement(suggestion, currentEditedExtraction()) },
+                                label = { Text(suggestion, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = chatInput,
+                            onValueChange = { chatInput = it },
+                            enabled = !isRefiningOrAuditing,
+                            placeholder = {
+                                Text(
+                                    if (ar) "مثال: غيّر جرعة اللازيكس لـ 40، أو أعد قراءة اسم النائب..."
+                                    else "e.g. Fix Lasix dose to 40mg, or re-read resident name..."
+                                )
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            enabled = chatInput.isNotBlank() && !isRefiningOrAuditing,
+                            onClick = {
+                                val msg = chatInput.trim()
+                                chatInput = ""
+                                onSendChatRefinement(msg, currentEditedExtraction())
+                            },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            Text(if (ar) "تعديل" else "Send", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
         // 5. CRYSTAL-CLEAR APPROVE / REJECT ACTION BAR
         val approvedList = editableUpdates.mapIndexedNotNull { idx, u ->
             if (selectedRoomFlags.getOrElse(idx) { true } && u.roomNumber != null) {
@@ -1301,7 +1585,7 @@ fun OrganizedAiConfirmationPanel(
                 Text(if (ar) "رفض / إلغاء" else "Reject")
             }
             Button(
-                enabled = approvedList.isNotEmpty(),
+                enabled = approvedList.isNotEmpty() && !isRefiningOrAuditing,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     onConfirmApply(approvedList)

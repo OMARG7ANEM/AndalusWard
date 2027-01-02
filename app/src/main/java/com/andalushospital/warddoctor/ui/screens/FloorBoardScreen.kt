@@ -1629,14 +1629,14 @@ fun AddOrEditFloorDialog(
 ) {
     var floorNumText by remember { mutableStateOf(initial?.floorNumber?.toString() ?: "") }
     var titleText by remember { mutableStateOf(initial?.title ?: "") }
-    var roomCountText by remember { mutableStateOf(initial?.roomCount?.toString() ?: "16") }
+    var roomCount by remember { mutableStateOf((initial?.roomCount ?: 16).coerceIn(4, 40)) }
     var roomBaseText by remember { mutableStateOf(initial?.roomBase?.toString() ?: "") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "Add New Floor" else "Edit ${initial.title}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = floorNumText,
                     onValueChange = { raw ->
@@ -1662,28 +1662,25 @@ fun AddOrEditFloorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = roomCountText,
-                        onValueChange = { roomCountText = it.filter { c -> c.isDigit() }.take(2) },
-                        label = { Text("Room Count") },
-                        shape = RoundedCornerShape(16.dp),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = roomBaseText,
-                        onValueChange = { roomBaseText = it.filter { c -> c.isDigit() }.take(4) },
-                        label = { Text("Room Prefix (e.g. 800)") },
-                        shape = RoundedCornerShape(16.dp),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                com.andalushospital.warddoctor.ui.components.ClinicalIntSliderField(
+                    label = if (com.andalushospital.warddoctor.ui.i18n.L10n.isArabic) "عدد الغرف" else "Room Count",
+                    value = roomCount,
+                    range = 4..40,
+                    unit = if (com.andalushospital.warddoctor.ui.i18n.L10n.isArabic) "غرفة" else "rooms",
+                    step = 1,
+                    onValueChange = { roomCount = it }
+                )
+                OutlinedTextField(
+                    value = roomBaseText,
+                    onValueChange = { roomBaseText = it.filter { c -> c.isDigit() }.take(4) },
+                    label = { Text("Room Prefix (e.g. 800)") },
+                    shape = RoundedCornerShape(16.dp),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 val base = roomBaseText.toIntOrNull() ?: 0
-                val count = roomCountText.toIntOrNull()?.coerceIn(1, 50) ?: 1
                 Text(
-                    "Preview rooms: ${base + 1} – ${base + count}",
+                    "Preview rooms: ${base + 1} – ${base + roomCount}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -1691,9 +1688,8 @@ fun AddOrEditFloorDialog(
         },
         confirmButton = {
             val fNum = floorNumText.toIntOrNull()
-            val cnt = roomCountText.toIntOrNull()?.coerceIn(1, 50)
             TextButton(
-                enabled = fNum != null && cnt != null && titleText.isNotBlank(),
+                enabled = fNum != null && titleText.isNotBlank(),
                 onClick = {
                     val num = fNum!!
                     val base = roomBaseText.toIntOrNull() ?: (num * 100)
@@ -1702,7 +1698,7 @@ fun AddOrEditFloorDialog(
                             floorNumber = num,
                             title = titleText.trim(),
                             shortTitle = "Floor $num",
-                            roomCount = cnt!!,
+                            roomCount = roomCount,
                             roomBase = base,
                             sortOrder = initial?.sortOrder ?: num,
                             isDefault = initial?.isDefault ?: false

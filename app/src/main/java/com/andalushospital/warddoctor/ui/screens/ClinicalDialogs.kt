@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,9 +22,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -35,10 +32,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import com.andalushospital.warddoctor.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,11 +44,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.andalushospital.warddoctor.data.entity.ClinicalEventEntity
 import com.andalushospital.warddoctor.data.entity.DoctorEntity
 import com.andalushospital.warddoctor.data.entity.FloorConfigEntity
@@ -73,16 +73,389 @@ import com.andalushospital.warddoctor.data.repo.DispatchedOrderDraft
 import com.andalushospital.warddoctor.domain.ClinicalTimeUtils
 import com.andalushospital.warddoctor.domain.News2Calculator
 import com.andalushospital.warddoctor.domain.ObstetricCalculator
+import com.andalushospital.warddoctor.ui.components.ClinicalDoctorSelectField
+import com.andalushospital.warddoctor.ui.components.ClinicalFloatSliderField
+import com.andalushospital.warddoctor.ui.components.ClinicalIntSliderField
+import com.andalushospital.warddoctor.ui.components.ClinicalPainSlider
+import com.andalushospital.warddoctor.ui.components.ClinicalSelectDropdown
+import com.andalushospital.warddoctor.ui.components.ClinicalSpecialtySelectField
 import com.andalushospital.warddoctor.ui.components.ClinicalTimeInputRow
+import com.andalushospital.warddoctor.ui.components.ExpressiveConnectedToggleRow
 import com.andalushospital.warddoctor.ui.components.News2Badge
 import com.andalushospital.warddoctor.ui.components.ObGynClerkingCard
 import com.andalushospital.warddoctor.ui.components.ObGynDraftState
 import com.andalushospital.warddoctor.ui.components.WardGcsSelector
+import com.andalushospital.warddoctor.ui.i18n.L10n
+import com.andalushospital.warddoctor.ui.i18n.Text
 import com.andalushospital.warddoctor.ui.theme.ClinicalPalette
+import java.util.Locale
+import kotlin.math.roundToInt
+
+private val BLOOD_GROUP_OPTIONS = listOf("", "O+", "O-", "A+", "A-", "B+", "B-", "AB+", "AB-")
 
 /**
- * Clean, progressive-disclosure Admit Patient Dialog:
- * Fast essential fields on top + auto-suggests today's On-Call Resident by specialty!
+ * 1-Tap Comprehensive Manual Patient Editor:
+ * Lets the doctor freely edit EVERY patient detail (Room, Name, Age Slider, Gender, Specialty Select Menu,
+ * Attending Consultant + Phone, Resident Doctor with Today's On-Call 1-tap option + Phone, Diagnosis,
+ * Care Status Select Menu, Acuity, Blood Group/Rh Select Menu, Allergies, Comorbidities, Lines/Drains & Safety Flags).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun EditPatientProfileDialog(
+    patient: PatientEntity,
+    floor: FloorConfigEntity,
+    availableRoomsForTransfer: List<Int>,
+    doctors: List<DoctorEntity>,
+    customSpecialties: List<String>,
+    onAddCustomSpecialty: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onSavePatient: (PatientEntity) -> Unit,
+    onTransferRoom: (Int) -> Unit
+) {
+    val ar = L10n.isArabic
+    val haptic = LocalHapticFeedback.current
+
+    val roomOptions = remember(patient.roomNumber, availableRoomsForTransfer) {
+        (listOf(patient.roomNumber) + availableRoomsForTransfer).distinct().sorted()
+    }
+    var selectedRoom by remember(patient.id) { mutableIntStateOf(patient.roomNumber) }
+    var fullName by remember(patient.id) { mutableStateOf(patient.fullName) }
+    var age by remember(patient.id) { mutableStateOf(patient.age.takeIf { it > 0 }) }
+    var gender by remember(patient.id) { mutableStateOf(patient.gender) }
+    var mrn by remember(patient.id) { mutableStateOf(patient.mrn) }
+    var specialty by remember(patient.id) { mutableStateOf(patient.specialty) }
+    var customSpec by remember(patient.id) { mutableStateOf(patient.customSpecialtyLabel) }
+    var attendingName by remember(patient.id) { mutableStateOf(patient.attendingDoctorName) }
+    var attendingPhone by remember(patient.id) { mutableStateOf(patient.attendingDoctorPhone) }
+    var residentName by remember(patient.id) { mutableStateOf(patient.residentName) }
+    var residentPhone by remember(patient.id) { mutableStateOf(patient.residentPhone) }
+    var diagnosis by remember(patient.id) { mutableStateOf(patient.primaryDiagnosis) }
+    var careStatus by remember(patient.id) { mutableStateOf(patient.careStatus) }
+    var acuity by remember(patient.id) { mutableStateOf(patient.acuity) }
+    var bloodGroupRh by remember(patient.id) { mutableStateOf(patient.bloodGroupRh) }
+    var allergies by remember(patient.id) { mutableStateOf(patient.allergies) }
+    var comorbidities by remember(patient.id) { mutableStateOf(patient.comorbidities) }
+    var ivAccess by remember(patient.id) { mutableStateOf(patient.ivAccess) }
+    var foleyCatheter by remember(patient.id) { mutableStateOf(patient.foleyCatheter) }
+    var drainsNotes by remember(patient.id) { mutableStateOf(patient.drainsNotes) }
+    var isNpo by remember(patient.id) { mutableStateOf(patient.isNpo) }
+    var isPostIcu by remember(patient.id) { mutableStateOf(patient.isPostIcu) }
+    var isOnAnticoag by remember(patient.id) { mutableStateOf(patient.isOnAnticoagulant) }
+    var isFallRisk by remember(patient.id) { mutableStateOf(patient.isFallRisk) }
+    var isIsolation by remember(patient.id) { mutableStateOf(patient.isIsolation) }
+    var showMoreClinical by remember(patient.id) { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.fillMaxWidth(0.95f),
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    if (ar) "تعديل بيانات المريض — غرفة ${patient.roomNumber}"
+                    else "Edit Patient Details — Room ${patient.roomNumber}",
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Text(
+                    if (ar) "عدّل أي تفصيلة بحرية: الاستشاري، النائب، التشخيص، التخصص، أو العلامات"
+                    else "Freely edit any detail: Consultant, Resident, Diagnosis, Specialty, or flags",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 540.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Room Select Menu + MRN
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    ClinicalSelectDropdown(
+                        label = if (ar) "الغرفة" else "Room",
+                        options = roomOptions,
+                        selected = selectedRoom,
+                        onSelect = { selectedRoom = it },
+                        optionLabel = { rm ->
+                            if (rm == patient.roomNumber) "$rm (${if (ar) "الحالية" else "Current"})" else "$rm"
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = mrn,
+                        onValueChange = { mrn = it },
+                        label = { Text("MRN") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Full Name
+                OutlinedTextField(
+                    value = fullName,
+                    onValueChange = { fullName = it },
+                    label = { Text(if (ar) "اسم المريض الكامل*" else "Patient Full Name*") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // Age Slider (with tap-to-type override!) + Gender Segmented Toggle
+                ClinicalIntSliderField(
+                    label = if (ar) "السن" else "Age",
+                    value = age ?: 45,
+                    onValueChange = { age = it },
+                    range = 0..100,
+                    step = 1,
+                    unit = if (ar) "سنة" else "yrs",
+                    isUnset = age == null,
+                    showClearButton = true,
+                    onClear = { age = null }
+                )
+
+                ExpressiveConnectedToggleRow(
+                    labels = Gender.entries.map { L10n.t(it.label) },
+                    selectedIndex = Gender.entries.indexOf(gender).coerceAtLeast(0),
+                    onSelect = { gender = Gender.entries[it] }
+                )
+
+                // Specialty Select Menu (+ saved custom specialties chips if any)
+                ClinicalSpecialtySelectField(
+                    specialty = specialty,
+                    customSpecialtyLabel = customSpec,
+                    onSpecialtyChange = { sp ->
+                        specialty = sp
+                        if (sp != Specialty.OTHER) customSpec = ""
+                        if (sp == Specialty.POST_ICU) isPostIcu = true
+                    },
+                    onCustomLabelChange = { customSpec = it }
+                )
+                if (customSpecialties.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        customSpecialties.forEach { lbl ->
+                            FilterChip(
+                                selected = specialty == Specialty.OTHER && customSpec == lbl,
+                                onClick = {
+                                    specialty = Specialty.OTHER
+                                    customSpec = lbl
+                                },
+                                label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
+
+                // Attending Consultant Smart Select Menu + Phone
+                ClinicalDoctorSelectField(
+                    label = if (ar) "الاستشاري / الطبيب المعالج" else "Attending Consultant",
+                    value = attendingName,
+                    onValueChange = { attendingName = it },
+                    doctors = doctors,
+                    role = DoctorRole.CONSULTANT,
+                    specialty = specialty,
+                    customSpecialtyLabel = customSpec,
+                    onSelectDoctorWithPhone = { name, phone ->
+                        attendingName = name
+                        if (phone.isNotBlank()) attendingPhone = phone
+                    },
+                    placeholder = if (ar) "أ.د/ ... أو اختر من القائمة" else "Dr. ... or pick from roster"
+                )
+
+                // Resident Smart Select Menu (with Today's On-Call Resident vs Paper Resident 1-tap choice!)
+                ClinicalDoctorSelectField(
+                    label = if (ar) "النائب المسؤول (Resident)" else "Resident Doctor",
+                    value = residentName,
+                    onValueChange = { residentName = it },
+                    doctors = doctors,
+                    role = DoctorRole.RESIDENT,
+                    specialty = specialty,
+                    customSpecialtyLabel = customSpec,
+                    paperSignedResidentName = patient.residentName.takeIf { it.isNotBlank() },
+                    onSelectDoctorWithPhone = { name, phone ->
+                        residentName = name
+                        if (phone.isNotBlank()) residentPhone = phone
+                    },
+                    placeholder = if (ar) "د/ ... أو اختر نائب اليوم" else "Dr. ... or pick today's resident"
+                )
+
+                // Primary Diagnosis
+                OutlinedTextField(
+                    value = diagnosis,
+                    onValueChange = { diagnosis = it },
+                    label = { Text(if (ar) "التشخيص الرئيسي" else "Working Diagnosis") },
+                    maxLines = 3,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // Care Status Select Menu + Acuity Segmented Control
+                ClinicalSelectDropdown(
+                    label = if (ar) "حالة ومكان المريض" else "Care Status / Pathway",
+                    options = CareStatus.entries.filter { it != CareStatus.DISCHARGED },
+                    selected = careStatus.takeIf { it != CareStatus.DISCHARGED } ?: CareStatus.ADMITTED,
+                    onSelect = { st ->
+                        careStatus = st
+                        if (st == CareStatus.POST_ICU) isPostIcu = true
+                    },
+                    optionLabel = { L10n.t(it.label) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                ExpressiveConnectedToggleRow(
+                    labels = AcuityLevel.entries.map { L10n.t(it.label) },
+                    selectedIndex = AcuityLevel.entries.indexOf(acuity).coerceAtLeast(0),
+                    onSelect = { acuity = AcuityLevel.entries[it] }
+                )
+
+                // Safety Flags
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FilterChip(selected = isNpo, onClick = { isNpo = !isNpo }, label = { Text("NPO") })
+                    FilterChip(selected = isPostIcu, onClick = { isPostIcu = !isPostIcu }, label = { Text("Post-ICU") })
+                    FilterChip(selected = isOnAnticoag, onClick = { isOnAnticoag = !isOnAnticoag }, label = { Text(if (ar) "مضاد تجلط" else "Anticoag") })
+                    FilterChip(selected = isFallRisk, onClick = { isFallRisk = !isFallRisk }, label = { Text(if (ar) "خطر سقوط" else "Fall Risk") })
+                    FilterChip(selected = isIsolation, onClick = { isIsolation = !isIsolation }, label = { Text(if (ar) "عزل" else "Isolation") })
+                }
+
+                // Expandable Extra Clinical Details (Phones, Blood/Rh, Allergies, Comorbidities, Lines)
+                TextButton(onClick = { showMoreClinical = !showMoreClinical }) {
+                    Icon(if (showMoreClinical) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (showMoreClinical) (if (ar) "إخفاء التفاصيل الإضافية" else "Hide Extra Details")
+                        else (if (ar) "أرقام التليفون • الفصيلة • الحساسية • الوصلات" else "Phones • Blood/Rh • Allergies • Lines")
+                    )
+                }
+
+                AnimatedVisibility(visible = showMoreClinical) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = attendingPhone,
+                                onValueChange = { attendingPhone = it },
+                                label = { Text(if (ar) "تليفون الاستشاري" else "Consultant Phone") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = residentPhone,
+                                onValueChange = { residentPhone = it },
+                                label = { Text(if (ar) "تليفون النائب" else "Resident Phone") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        ClinicalSelectDropdown(
+                            label = if (ar) "فصيلة الدم و Rh" else "Blood Group / Rh",
+                            options = BLOOD_GROUP_OPTIONS,
+                            selected = if (bloodGroupRh in BLOOD_GROUP_OPTIONS) bloodGroupRh else "",
+                            onSelect = { bloodGroupRh = it },
+                            optionLabel = { it.ifBlank { if (ar) "غير محددة" else "Not recorded" } },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = allergies,
+                            onValueChange = { allergies = it },
+                            label = { Text(if (ar) "الحساسية (Allergies)" else "Allergies") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = comorbidities,
+                            onValueChange = { comorbidities = it },
+                            label = { Text(if (ar) "الأمراض المزمنة (HTN, DM...)" else "Comorbidities") },
+                            maxLines = 2,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = ivAccess,
+                                onValueChange = { ivAccess = it },
+                                label = { Text(if (ar) "كانيولا / IV" else "IV Access") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = foleyCatheter,
+                                onValueChange = { foleyCatheter = it },
+                                label = { Text(if (ar) "قسطرة بول" else "Foley / U.C") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        OutlinedTextField(
+                            value = drainsNotes,
+                            onValueChange = { drainsNotes = it },
+                            label = { Text(if (ar) "الدرنقات / Ryle / ملاحظات" else "Drains / Ryle / Tubes") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = fullName.isNotBlank(),
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    if (specialty == Specialty.OTHER && customSpec.isNotBlank() && customSpec !in customSpecialties) {
+                        onAddCustomSpecialty(customSpec.trim())
+                    }
+                    val updated = patient.copy(
+                        fullName = fullName.trim(),
+                        age = age ?: 0,
+                        gender = gender,
+                        mrn = mrn.trim(),
+                        specialty = specialty,
+                        customSpecialtyLabel = if (specialty == Specialty.OTHER) customSpec.trim() else "",
+                        attendingDoctorName = attendingName.trim(),
+                        attendingDoctorPhone = attendingPhone.trim(),
+                        residentName = residentName.trim(),
+                        residentPhone = residentPhone.trim(),
+                        primaryDiagnosis = diagnosis.trim(),
+                        careStatus = careStatus,
+                        acuity = acuity,
+                        bloodGroupRh = bloodGroupRh.trim(),
+                        allergies = allergies.trim(),
+                        comorbidities = comorbidities.trim(),
+                        ivAccess = ivAccess.trim(),
+                        foleyCatheter = foleyCatheter.trim(),
+                        drainsNotes = drainsNotes.trim(),
+                        isNpo = isNpo,
+                        isPostIcu = isPostIcu,
+                        isOnAnticoagulant = isOnAnticoag,
+                        isFallRisk = isFallRisk,
+                        isIsolation = isIsolation
+                    )
+                    onSavePatient(updated)
+                    if (selectedRoom != patient.roomNumber) {
+                        onTransferRoom(selectedRoom)
+                    }
+                }
+            ) { Text(if (ar) "حفظ التعديلات" else "Save Changes") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+/**
+ * Clean, progressive-disclosure Admit Patient Dialog upgraded with Material 3 Select Menus,
+ * Age Slider, Smart Consultant/Resident pickers (with Today's On-Call 1-tap choice), and zero chip clutter.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -98,9 +471,10 @@ fun AdmitPatientDialog(
     onDismiss: () -> Unit,
     onAdmit: (PatientEntity) -> Unit
 ) {
+    val ar = L10n.isArabic
     var selectedRoom by remember { mutableStateOf(preselectedRoom ?: availableRooms.firstOrNull()) }
     var fullName by remember { mutableStateOf("") }
-    var ageText by remember { mutableStateOf("") }
+    var age by remember { mutableStateOf<Int?>(null) }
     var gender by remember { mutableStateOf(Gender.MALE) }
     var specialty by remember { mutableStateOf(Specialty.INTERNAL_MEDICINE) }
     var customSpec by remember { mutableStateOf("") }
@@ -110,6 +484,7 @@ fun AdmitPatientDialog(
     var attendingName by remember { mutableStateOf("") }
     var attendingPhone by remember { mutableStateOf("") }
     var residentName by remember { mutableStateOf("") }
+    var residentPhone by remember { mutableStateOf("") }
     var diagnosis by remember { mutableStateOf("") }
     var allergies by remember { mutableStateOf("") }
     var isNpo by remember { mutableStateOf(false) }
@@ -117,8 +492,6 @@ fun AdmitPatientDialog(
     var chiefComplaint by remember { mutableStateOf("") }
     var selectedCustomTags by remember { mutableStateOf(setOf<String>()) }
     var showMoreDetails by remember { mutableStateOf(false) }
-    var newSpecText by remember { mutableStateOf("") }
-    var showNewSpec by remember { mutableStateOf(false) }
     var newTagText by remember { mutableStateOf("") }
     var showNewTag by remember { mutableStateOf(false) }
     var obDraft by remember { mutableStateOf(ObGynDraftState()) }
@@ -129,7 +502,6 @@ fun AdmitPatientDialog(
         customSpec.contains("نسا", ignoreCase = true) ||
         (gender == Gender.FEMALE && showObForFemale)
 
-    // Auto-suggest today's on-call resident matching the selected specialty
     val suggestedResident = remember(doctors, specialty, customSpec) {
         doctors.firstOrNull {
             it.role == DoctorRole.RESIDENT && it.isOnDutyToday &&
@@ -139,14 +511,14 @@ fun AdmitPatientDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.fillMaxWidth(0.94f),
         title = { Text("Admit Patient — ${floor.title}") },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 520.dp)
+                    .heightIn(max = 530.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -156,16 +528,14 @@ fun AdmitPatientDialog(
                         color = MaterialTheme.colorScheme.error
                     )
                 } else {
-                    Text("Room Number", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        availableRooms.forEach { rm ->
-                            FilterChip(
-                                selected = selectedRoom == rm,
-                                onClick = { selectedRoom = rm },
-                                label = { Text(rm.toString()) }
-                            )
-                        }
-                    }
+                    ClinicalSelectDropdown(
+                        label = if (ar) "رقم الغرفة المتاحة" else "Room Number",
+                        options = availableRooms,
+                        selected = selectedRoom ?: availableRooms.first(),
+                        onSelect = { selectedRoom = it },
+                        optionLabel = { rm -> if (ar) "غرفة $rm" else "Room $rm" },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
 
                 OutlinedTextField(
@@ -173,91 +543,57 @@ fun AdmitPatientDialog(
                     onValueChange = { fullName = it },
                     label = { Text("Patient Full Name (Arabic or English)*") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = ageText,
-                        onValueChange = { ageText = it.filter { c -> c.isDigit() }.take(3) },
-                        label = { Text("Age") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Gender.entries.forEach { g ->
-                        FilterChip(
-                            selected = gender == g,
-                            onClick = { gender = g },
-                            label = { Text(g.label) }
-                        )
+                // Age Slider (tap badge or keyboard icon to type exact age!)
+                ClinicalIntSliderField(
+                    label = if (ar) "السن" else "Age",
+                    value = age ?: 45,
+                    onValueChange = { age = it },
+                    range = 0..100,
+                    step = 1,
+                    unit = if (ar) "سنة" else "yrs",
+                    isUnset = age == null,
+                    showClearButton = true,
+                    onClear = { age = null }
+                )
+
+                ExpressiveConnectedToggleRow(
+                    labels = Gender.entries.map { L10n.t(it.label) },
+                    selectedIndex = Gender.entries.indexOf(gender).coerceAtLeast(0),
+                    onSelect = { gender = Gender.entries[it] }
+                )
+
+                // Specialty Select Menu (+ custom specialties quick chips)
+                ClinicalSpecialtySelectField(
+                    specialty = specialty,
+                    customSpecialtyLabel = customSpec,
+                    onSpecialtyChange = { sp ->
+                        specialty = sp
+                        if (sp != Specialty.OTHER) customSpec = ""
+                        if (sp == Specialty.POST_ICU) isPostIcu = true
+                        if (sp == Specialty.OB_GYN) gender = Gender.FEMALE
+                    },
+                    onCustomLabelChange = { customSpec = it }
+                )
+                if (customSpecialties.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        customSpecialties.forEach { lbl ->
+                            FilterChip(
+                                selected = specialty == Specialty.OTHER && customSpec == lbl,
+                                onClick = {
+                                    specialty = Specialty.OTHER
+                                    customSpec = lbl
+                                },
+                                label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
                     }
                 }
 
-                Text("Specialty / Category", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        Specialty.INTERNAL_MEDICINE,
-                        Specialty.GENERAL_SURGERY,
-                        Specialty.POST_ICU,
-                        Specialty.UROLOGY,
-                        Specialty.OB_GYN,
-                        Specialty.ORTHOPEDICS,
-                        Specialty.CARDIOLOGY,
-                        Specialty.NEUROLOGY,
-                        Specialty.PULMONOLOGY,
-                        Specialty.NEPHROLOGY
-                    ).forEach { sp ->
-                        FilterChip(
-                            selected = customSpec.isBlank() && specialty == sp,
-                            onClick = {
-                                specialty = sp
-                                customSpec = ""
-                                if (sp == Specialty.POST_ICU) isPostIcu = true
-                                if (sp == Specialty.OB_GYN) gender = Gender.FEMALE
-                            },
-                            label = { Text(sp.label) }
-                        )
-                    }
-                    customSpecialties.forEach { lbl ->
-                        FilterChip(
-                            selected = customSpec == lbl,
-                            onClick = {
-                                specialty = Specialty.OTHER
-                                customSpec = lbl
-                            },
-                            label = { Text(lbl) }
-                        )
-                    }
-                    FilterChip(
-                        selected = showNewSpec,
-                        onClick = { showNewSpec = !showNewSpec },
-                        label = { Text("+ Add Category") }
-                    )
-                }
-
-                if (showNewSpec) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedTextField(
-                            value = newSpecText,
-                            onValueChange = { newSpecText = it },
-                            label = { Text("New Category") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = {
-                            if (newSpecText.isNotBlank()) {
-                                onAddCustomSpecialty(newSpecText.trim())
-                                customSpec = newSpecText.trim()
-                                specialty = Specialty.OTHER
-                                newSpecText = ""
-                                showNewSpec = false
-                            }
-                        }) { Text("Add") }
-                    }
-                }
-
-                // OB / GYN Dedicated Clerking Card (auto-shown for OB/GYN, optional toggle for any female patient)
+                // OB / GYN Dedicated Clerking Card
                 if (gender == Gender.FEMALE && specialty != Specialty.OB_GYN) {
                     FilterChip(
                         selected = showObForFemale,
@@ -278,52 +614,43 @@ fun AdmitPatientDialog(
                     onValueChange = { diagnosis = it },
                     label = { Text("Working Diagnosis") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                OutlinedTextField(
+                // Smart Attending Consultant Select Menu + Free Typing
+                ClinicalDoctorSelectField(
+                    label = if (ar) "الاستشاري / الطبيب المعالج (د.)" else "Attending Consultant (Dr.)",
                     value = attendingName,
                     onValueChange = { attendingName = it },
-                    label = { Text("Attending Consultant (Dr.)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    doctors = doctors,
+                    role = DoctorRole.CONSULTANT,
+                    specialty = specialty,
+                    customSpecialtyLabel = customSpec,
+                    onSelectDoctorWithPhone = { name, phone ->
+                        attendingName = name
+                        attendingPhone = phone
+                    },
+                    placeholder = if (ar) "أ.د/ ... أو اختر من القائمة" else "Select or type consultant"
                 )
 
-                // Quick pick consultant from directory
-                val matchingConsultants = doctors.filter {
-                    it.role == DoctorRole.CONSULTANT && (it.specialty == specialty || attendingName.isBlank())
-                }.take(4)
-                if (matchingConsultants.isNotEmpty()) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        matchingConsultants.forEach { doc ->
-                            FilterChip(
-                                selected = attendingName == doc.name,
-                                onClick = {
-                                    attendingName = doc.name
-                                    attendingPhone = doc.phone
-                                },
-                                label = { Text(doc.name, style = MaterialTheme.typography.labelSmall) }
-                            )
-                        }
-                    }
-                }
-
-                // Auto-suggested Sign-Under Resident!
-                OutlinedTextField(
+                // Smart Resident Select Menu with 1-tap Today's On-Call Resident chip!
+                ClinicalDoctorSelectField(
+                    label = if (ar) "النائب المسؤول (Resident)" else "Resident / Sign-Under",
                     value = residentName,
                     onValueChange = { residentName = it },
-                    label = { Text("Resident / Sign-Under") },
-                    placeholder = {
-                        Text(suggestedResident?.let { "Today's on-call: ${it.name}" } ?: "Resident name")
+                    doctors = doctors,
+                    role = DoctorRole.RESIDENT,
+                    specialty = specialty,
+                    customSpecialtyLabel = customSpec,
+                    onSelectDoctorWithPhone = { name, phone ->
+                        residentName = name
+                        residentPhone = phone
                     },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    placeholder = suggestedResident?.let {
+                        if (ar) "نائب اليوم: ${it.name}" else "Today's on-call: ${it.name}"
+                    } ?: (if (ar) "اسم النائب" else "Resident name")
                 )
-                if (suggestedResident != null && residentName.isBlank()) {
-                    TextButton(onClick = { residentName = suggestedResident.name }) {
-                        Text("Use Today's On-Call Resident: ${suggestedResident.name}")
-                    }
-                }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(
@@ -338,28 +665,24 @@ fun AdmitPatientDialog(
                     )
                 }
 
-                Text("Status / Location & Acuity", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(CareStatus.ADMITTED, CareStatus.FROM_ER, CareStatus.POST_ICU, CareStatus.PRE_OP, CareStatus.POST_OP).forEach { st ->
-                        FilterChip(
-                            selected = careStatus == st,
-                            onClick = {
-                                careStatus = st
-                                if (st == CareStatus.POST_ICU) isPostIcu = true
-                            },
-                            label = { Text(st.label) }
-                        )
-                    }
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AcuityLevel.entries.forEach { ac ->
-                        FilterChip(
-                            selected = acuity == ac,
-                            onClick = { acuity = ac },
-                            label = { Text(ac.label) }
-                        )
-                    }
-                }
+                // Care Status Select Menu + Acuity Segmented Control
+                ClinicalSelectDropdown(
+                    label = if (ar) "حالة ومكان المريض" else "Status / Location",
+                    options = listOf(CareStatus.ADMITTED, CareStatus.FROM_ER, CareStatus.POST_ICU, CareStatus.PRE_OP, CareStatus.POST_OP),
+                    selected = careStatus,
+                    onSelect = { st ->
+                        careStatus = st
+                        if (st == CareStatus.POST_ICU) isPostIcu = true
+                    },
+                    optionLabel = { L10n.t(it.label) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                ExpressiveConnectedToggleRow(
+                    labels = AcuityLevel.entries.map { L10n.t(it.label) },
+                    selectedIndex = AcuityLevel.entries.indexOf(acuity).coerceAtLeast(0),
+                    onSelect = { acuity = AcuityLevel.entries[it] }
+                )
 
                 // Progressive Disclosure: Optional Admission Time, Allergies, History, Tags
                 TextButton(onClick = { showMoreDetails = !showMoreDetails }) {
@@ -380,6 +703,7 @@ fun AdmitPatientDialog(
                             onValueChange = { allergies = it },
                             label = { Text("Allergies (leave empty if NKDA)") },
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
@@ -387,6 +711,7 @@ fun AdmitPatientDialog(
                             onValueChange = { chiefComplaint = it },
                             label = { Text("Chief Complaint / Brief History") },
                             minLines = 2,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                         if (customTags.isNotEmpty() || showNewTag) {
@@ -415,6 +740,7 @@ fun AdmitPatientDialog(
                                     onValueChange = { newTagText = it },
                                     label = { Text("Tag (e.g. Dialysis, VIP)") },
                                     singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.weight(1f)
                                 )
                                 TextButton(onClick = {
@@ -437,20 +763,25 @@ fun AdmitPatientDialog(
                 onClick = {
                     val now = System.currentTimeMillis()
                     val admTs = ClinicalTimeUtils.parseClinicalTime(admittedTimeText, now) ?: now
+                    if (specialty == Specialty.OTHER && customSpec.isNotBlank() && customSpec !in customSpecialties) {
+                        onAddCustomSpecialty(customSpec.trim())
+                    }
                     val finalRes = residentName.trim().ifBlank { suggestedResident?.name.orEmpty() }
-                    val finalResPhone = suggestedResident?.takeIf { it.name == finalRes }?.phone.orEmpty()
+                    val finalResPhone = residentPhone.trim().ifBlank {
+                        suggestedResident?.takeIf { it.name == finalRes }?.phone.orEmpty()
+                    }
                     onAdmit(
                         PatientEntity(
                             floorNumber = floor.floorNumber,
                             roomNumber = selectedRoom!!,
                             fullName = fullName.trim(),
-                            age = ageText.toIntOrNull() ?: 0,
+                            age = age ?: 0,
                             gender = gender,
                             specialty = specialty,
-                            customSpecialtyLabel = customSpec,
+                            customSpecialtyLabel = if (specialty == Specialty.OTHER) customSpec.trim() else "",
                             isPostIcu = isPostIcu,
                             attendingDoctorName = attendingName.trim(),
-                            attendingDoctorPhone = attendingPhone,
+                            attendingDoctorPhone = attendingPhone.trim(),
                             residentName = finalRes,
                             residentPhone = finalResPhone,
                             primaryDiagnosis = diagnosis.trim(),
@@ -487,9 +818,10 @@ fun AdmitPatientDialog(
 }
 
 /**
- * Ultra-fast Al-Andalus Ward Vitals Entry Dialog:
- * Primary visible fields: BP (Sys/Dia), Pulse, SpO2 + O2, Ward GCS (15/14/13/12/10 DCL).
- * Secondary expandable fields: Temp, RBS, RR, Pain, UOP, Exact Time.
+ * Ultra-fast Al-Andalus Ward Vitals Entry & Edit Dialog:
+ * - Supports BOTH new recording and editing an existing vital reading (`existingVital != null`).
+ * - Instant segmented toggle between Fast Numeric Keypad and Interactive Tactile Sliders for BP, Pulse & SpO2.
+ * - O2 Support Select Menu + O2 Flow Rate Slider (1–15 L/min), Ward GCS quick pills, and optional Sliders for Temp, RR & Pain (0–10).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -498,23 +830,42 @@ fun QuickVitalsDialog(
     onDismiss: () -> Unit,
     onSave: (VitalSignEntity) -> Unit,
     nextRoomButtonLabel: String? = null,
-    onSaveAndNext: ((VitalSignEntity) -> Unit)? = null
+    onSaveAndNext: ((VitalSignEntity) -> Unit)? = null,
+    existingVital: VitalSignEntity? = null
 ) {
+    val ar = L10n.isArabic
+    val isEditing = existingVital != null
     val last = chart.latestVital
-    var sbp by remember(chart.patient.id) { mutableStateOf("") }
-    var dbp by remember(chart.patient.id) { mutableStateOf("") }
-    var hr by remember(chart.patient.id) { mutableStateOf("") }
-    var spo2 by remember(chart.patient.id) { mutableStateOf("") }
-    var o2Support by remember(chart.patient.id) { mutableStateOf(last?.oxygenSupport ?: OxygenSupport.ROOM_AIR) }
-    var gcs by remember(chart.patient.id) { mutableStateOf(last?.gcs ?: 15) }
-    var temp by remember(chart.patient.id) { mutableStateOf("") }
-    var rbs by remember(chart.patient.id) { mutableStateOf("") }
-    var rr by remember(chart.patient.id) { mutableStateOf("") }
-    var pain by remember(chart.patient.id) { mutableStateOf("") }
-    var notes by remember(chart.patient.id) { mutableStateOf("") }
-    var timeText by remember(chart.patient.id) { mutableStateOf(ClinicalTimeUtils.formatTime24(System.currentTimeMillis())) }
-    var paperCharted by remember(chart.patient.id) { mutableStateOf(false) }
-    var showOptional by remember(chart.patient.id) { mutableStateOf(false) }
+    val initKey = existingVital?.id ?: -chart.patient.id
+
+    var inputMode by remember(initKey) { mutableIntStateOf(0) } // 0 = Fast Keypad, 1 = Sliders
+    var sbp by remember(initKey) { mutableStateOf(existingVital?.bpSystolic?.toString().orEmpty()) }
+    var dbp by remember(initKey) { mutableStateOf(existingVital?.bpDiastolic?.toString().orEmpty()) }
+    var hr by remember(initKey) { mutableStateOf(existingVital?.heartRate?.toString().orEmpty()) }
+    var spo2 by remember(initKey) { mutableStateOf(existingVital?.spo2?.toString().orEmpty()) }
+    var o2Support by remember(initKey) { mutableStateOf(existingVital?.oxygenSupport ?: last?.oxygenSupport ?: OxygenSupport.ROOM_AIR) }
+    var o2Liters by remember(initKey) { mutableStateOf(existingVital?.oxygenLiters ?: last?.oxygenLiters) }
+    var gcs by remember(initKey) { mutableStateOf(existingVital?.gcs ?: last?.gcs ?: 15) }
+    var temp by remember(initKey) { mutableStateOf(existingVital?.temperature?.let { String.format(Locale.US, "%.1f", it) }.orEmpty()) }
+    var rbs by remember(initKey) { mutableStateOf(existingVital?.rbs?.toString().orEmpty()) }
+    var rr by remember(initKey) { mutableStateOf(existingVital?.respiratoryRate?.toString().orEmpty()) }
+    var pain by remember(initKey) { mutableStateOf(existingVital?.painScore) }
+    var notes by remember(initKey) { mutableStateOf(existingVital?.notes.orEmpty()) }
+    var timeText by remember(initKey) {
+        mutableStateOf(ClinicalTimeUtils.formatTime24(existingVital?.recordedAt ?: System.currentTimeMillis()))
+    }
+    var paperCharted by remember(initKey) { mutableStateOf(existingVital?.isPaperCharted ?: false) }
+    var showOptional by remember(initKey) {
+        mutableStateOf(
+            existingVital != null && (
+                existingVital.temperature != null ||
+                    existingVital.rbs != null ||
+                    existingVital.respiratoryRate != null ||
+                    existingVital.painScore != null ||
+                    existingVital.notes.isNotBlank()
+                )
+        )
+    }
 
     val previewAssessment = News2Calculator.evaluate(
         bpSystolic = sbp.toIntOrNull(),
@@ -530,8 +881,10 @@ fun QuickVitalsDialog(
 
     fun buildVital(): VitalSignEntity {
         val now = System.currentTimeMillis()
-        val recAt = ClinicalTimeUtils.parseClinicalTime(timeText, now) ?: now
+        val recAt = ClinicalTimeUtils.parseClinicalTime(timeText, existingVital?.recordedAt ?: now)
+            ?: existingVital?.recordedAt ?: now
         return VitalSignEntity(
+            id = existingVital?.id ?: 0L,
             patientId = chart.patient.id,
             recordedAt = recAt,
             bpSystolic = sbp.toIntOrNull(),
@@ -539,11 +892,12 @@ fun QuickVitalsDialog(
             heartRate = hr.toIntOrNull(),
             spo2 = spo2.toIntOrNull(),
             oxygenSupport = o2Support,
+            oxygenLiters = if (o2Support == OxygenSupport.ROOM_AIR) null else o2Liters,
             temperature = temp.toFloatOrNull(),
             respiratoryRate = rr.toIntOrNull(),
             rbs = rbs.toIntOrNull(),
             gcs = gcs,
-            painScore = pain.toIntOrNull()?.coerceIn(0, 10),
+            painScore = pain?.coerceIn(0, 10),
             notes = notes.trim(),
             news2Score = previewAssessment.totalScore,
             isPaperCharted = paperCharted
@@ -555,11 +909,6 @@ fun QuickVitalsDialog(
     val dbpFocus = remember { FocusRequester() }
     val hrFocus = remember { FocusRequester() }
     val spo2Focus = remember { FocusRequester() }
-    val tempFocus = remember { FocusRequester() }
-    val rbsFocus = remember { FocusRequester() }
-    val rrFocus = remember { FocusRequester() }
-    val painFocus = remember { FocusRequester() }
-    val notesFocus = remember { FocusRequester() }
 
     fun moveTo(target: FocusRequester): KeyboardActions = KeyboardActions(
         onNext = { runCatching { target.requestFocus() } },
@@ -568,11 +917,18 @@ fun QuickVitalsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.fillMaxWidth(0.94f),
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Room ${chart.patient.roomNumber} — Vitals", fontWeight = FontWeight.Bold)
+                Text(
+                    if (isEditing) {
+                        if (ar) "غرفة ${chart.patient.roomNumber} — تعديل العلامات" else "Room ${chart.patient.roomNumber} — Edit Vitals"
+                    } else {
+                        "Room ${chart.patient.roomNumber} — Vitals"
+                    },
+                    fontWeight = FontWeight.Bold
+                )
                 Text(
                     "${chart.patient.fullName} • ${chart.displaySpecialty}",
                     style = MaterialTheme.typography.bodySmall,
@@ -592,7 +948,7 @@ fun QuickVitalsDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 520.dp)
+                    .heightIn(max = 530.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -608,82 +964,151 @@ fun QuickVitalsDialog(
                     }
                 }
 
-                // Primary Ward Vitals Row 1: BP Systolic / Diastolic
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = sbp,
-                        onValueChange = { sbp = it.filter { c -> c.isDigit() }.take(3) },
-                        label = { Text("BP Sys") },
-                        placeholder = { Text(last?.bpSystolic?.toString() ?: "120") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                        keyboardActions = moveTo(dbpFocus),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f).focusRequester(sbpFocus)
-                    )
-                    OutlinedTextField(
-                        value = dbp,
-                        onValueChange = { dbp = it.filter { c -> c.isDigit() }.take(3) },
-                        label = { Text("BP Dia") },
-                        placeholder = { Text(last?.bpDiastolic?.toString() ?: "80") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                        keyboardActions = moveTo(hrFocus),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f).focusRequester(dbpFocus)
-                    )
-                }
+                // Segmented Mode Toggle: Fast Numeric Keypad vs Tactile Sliders!
+                ExpressiveConnectedToggleRow(
+                    labels = listOf(
+                        if (ar) "أرقام سريعة" else "Fast Keypad",
+                        if (ar) "منزلقات (Sliders)" else "Sliders"
+                    ),
+                    selectedIndex = inputMode,
+                    onSelect = { inputMode = it }
+                )
 
-                // Primary Ward Vitals Row 2: Pulse & SpO2
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = hr,
-                        onValueChange = { hr = it.filter { c -> c.isDigit() }.take(3) },
-                        label = { Text("Pulse (HR)") },
-                        placeholder = { Text(last?.heartRate?.toString() ?: "80") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                        keyboardActions = moveTo(spo2Focus),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f).focusRequester(hrFocus)
-                    )
-                    OutlinedTextField(
-                        value = spo2,
-                        onValueChange = { spo2 = it.filter { c -> c.isDigit() }.take(3) },
-                        label = { Text("SpO2 %") },
-                        placeholder = { Text(last?.spo2?.toString() ?: "98") },
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Number,
-                            imeAction = if (showOptional) ImeAction.Next else ImeAction.Done
-                        ),
-                        keyboardActions = if (showOptional) {
-                            moveTo(tempFocus)
-                        } else {
-                            KeyboardActions(
-                                onNext = { focusManager.clearFocus() },
-                                onDone = { focusManager.clearFocus() }
-                            )
-                        },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f).focusRequester(spo2Focus)
-                    )
-                }
-
-                // O2 Support quick chips
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(OxygenSupport.ROOM_AIR, OxygenSupport.NASAL_CANNULA, OxygenSupport.FACE_MASK, OxygenSupport.NON_REBREATHER).forEach { o2 ->
-                        FilterChip(
-                            selected = o2Support == o2,
-                            onClick = { o2Support = o2 },
-                            label = {
-                                Text(
-                                    when (o2) {
-                                        OxygenSupport.ROOM_AIR -> "Room Air"
-                                        OxygenSupport.NASAL_CANNULA -> "Nasal Cannula"
-                                        OxygenSupport.FACE_MASK -> "Mask"
-                                        else -> "NRB"
-                                    }
-                                )
-                            }
+                if (inputMode == 0) {
+                    // Primary Ward Vitals Row 1: BP Systolic / Diastolic
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = sbp,
+                            onValueChange = { sbp = it.filter { c -> c.isDigit() }.take(3) },
+                            label = { Text("BP Sys") },
+                            placeholder = { Text(last?.bpSystolic?.toString() ?: "120") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                            keyboardActions = moveTo(dbpFocus),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f).focusRequester(sbpFocus)
+                        )
+                        OutlinedTextField(
+                            value = dbp,
+                            onValueChange = { dbp = it.filter { c -> c.isDigit() }.take(3) },
+                            label = { Text("BP Dia") },
+                            placeholder = { Text(last?.bpDiastolic?.toString() ?: "80") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                            keyboardActions = moveTo(hrFocus),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f).focusRequester(dbpFocus)
                         )
                     }
+
+                    // Primary Ward Vitals Row 2: Pulse & SpO2
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = hr,
+                            onValueChange = { hr = it.filter { c -> c.isDigit() }.take(3) },
+                            label = { Text("Pulse (HR)") },
+                            placeholder = { Text(last?.heartRate?.toString() ?: "80") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                            keyboardActions = moveTo(spo2Focus),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f).focusRequester(hrFocus)
+                        )
+                        OutlinedTextField(
+                            value = spo2,
+                            onValueChange = { spo2 = it.filter { c -> c.isDigit() }.take(3) },
+                            label = { Text("SpO2 %") },
+                            placeholder = { Text(last?.spo2?.toString() ?: "98") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(
+                                onNext = { focusManager.clearFocus() },
+                                onDone = { focusManager.clearFocus() }
+                            ),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f).focusRequester(spo2Focus)
+                        )
+                    }
+                } else {
+                    // Interactive Clinical Sliders for BP Sys, BP Dia, Pulse & SpO2
+                    val sbpNum = sbp.toIntOrNull()
+                    ClinicalIntSliderField(
+                        label = L10n.t("BP Sys"),
+                        value = sbpNum ?: (last?.bpSystolic ?: 120),
+                        onValueChange = { sbp = it.toString() },
+                        range = 70..230,
+                        step = 5,
+                        unit = "mmHg",
+                        isUnset = sbpNum == null,
+                        accentColor = when {
+                            sbpNum != null && (sbpNum >= 160 || sbpNum <= 90) -> ClinicalPalette.criticalFg
+                            sbpNum != null && sbpNum >= 140 -> ClinicalPalette.watchFg
+                            else -> MaterialTheme.colorScheme.primary
+                        }
+                    )
+                    val dbpNum = dbp.toIntOrNull()
+                    ClinicalIntSliderField(
+                        label = L10n.t("BP Dia"),
+                        value = dbpNum ?: (last?.bpDiastolic ?: 80),
+                        onValueChange = { dbp = it.toString() },
+                        range = 40..130,
+                        step = 5,
+                        unit = "mmHg",
+                        isUnset = dbpNum == null,
+                        accentColor = if (dbpNum != null && dbpNum >= 100) ClinicalPalette.criticalFg else MaterialTheme.colorScheme.primary
+                    )
+                    val hrNum = hr.toIntOrNull()
+                    ClinicalIntSliderField(
+                        label = L10n.t("Pulse (HR)"),
+                        value = hrNum ?: (last?.heartRate ?: 80),
+                        onValueChange = { hr = it.toString() },
+                        range = 40..170,
+                        step = 2,
+                        unit = "bpm",
+                        isUnset = hrNum == null,
+                        accentColor = if (hrNum != null && (hrNum >= 120 || hrNum <= 50)) ClinicalPalette.criticalFg else MaterialTheme.colorScheme.primary
+                    )
+                    val spo2Num = spo2.toIntOrNull()
+                    ClinicalIntSliderField(
+                        label = L10n.t("SpO2 %"),
+                        value = spo2Num ?: (last?.spo2 ?: 98),
+                        onValueChange = { spo2 = it.toString() },
+                        range = 75..100,
+                        step = 1,
+                        unit = "%",
+                        isUnset = spo2Num == null,
+                        accentColor = when {
+                            spo2Num != null && spo2Num < 92 -> ClinicalPalette.criticalFg
+                            spo2Num != null && spo2Num < 95 -> ClinicalPalette.watchFg
+                            else -> ClinicalPalette.stableFg
+                        }
+                    )
+                }
+
+                // O2 Support Select Menu + O2 Flow Rate Slider when supplemental O2 is chosen!
+                ClinicalSelectDropdown(
+                    label = if (ar) "مصدر الأكسجين" else "Oxygen Support",
+                    options = OxygenSupport.entries,
+                    selected = o2Support,
+                    onSelect = { next ->
+                        o2Support = next
+                        if (next != OxygenSupport.ROOM_AIR && o2Liters == null) {
+                            o2Liters = if (next == OxygenSupport.NASAL_CANNULA) 2f else 5f
+                        }
+                    },
+                    optionLabel = { L10n.t(it.label) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                AnimatedVisibility(visible = o2Support != OxygenSupport.ROOM_AIR) {
+                    ClinicalIntSliderField(
+                        label = if (ar) "معدل الأكسجين (L/min)" else "O₂ Flow Rate",
+                        value = (o2Liters ?: 2f).roundToInt().coerceIn(1, 15),
+                        onValueChange = { o2Liters = it.toFloat() },
+                        range = 1..15,
+                        step = 1,
+                        unit = "L/min",
+                        accentColor = MaterialTheme.colorScheme.tertiary
+                    )
                 }
 
                 // Ward GCS Quick Selector (15 / 14 / 13 / 12 / 10 DCL / Custom)
@@ -699,57 +1124,56 @@ fun QuickVitalsDialog(
                     Switch(checked = paperCharted, onCheckedChange = { paperCharted = it })
                 }
 
-                // Expandable Optional Vitals (Temp, RBS, RR, Pain, Time, Notes)
+                // Expandable Optional Vitals (Temp Slider, RR Slider, RBS, Pain 0-10 Slider, Time, Notes)
                 TextButton(onClick = { showOptional = !showOptional }) {
                     Icon(if (showOptional) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
-                    Text(if (showOptional) "Hide Extra Vitals" else "Optional: Temp • RBS • RR • Time")
+                    Text(if (showOptional) "Hide Extra Vitals" else "Optional: Temp • RBS • RR • Pain • Time")
                 }
 
                 AnimatedVisibility(visible = showOptional) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = temp,
-                                onValueChange = { temp = it.filter { c -> c.isDigit() || c == '.' }.take(4) },
-                                label = { Text("Temp °C") },
-                                placeholder = { Text("36.8") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
-                                keyboardActions = moveTo(rbsFocus),
-                                singleLine = true,
-                                modifier = Modifier.weight(1f).focusRequester(tempFocus)
-                            )
-                            OutlinedTextField(
-                                value = rbs,
-                                onValueChange = { rbs = it.filter { c -> c.isDigit() }.take(3) },
-                                label = { Text("RBS") },
-                                placeholder = { Text("mg/dL") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                                keyboardActions = moveTo(rrFocus),
-                                singleLine = true,
-                                modifier = Modifier.weight(1f).focusRequester(rbsFocus)
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = rr,
-                                onValueChange = { rr = it.filter { c -> c.isDigit() }.take(2) },
-                                label = { Text("RR /min") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                                keyboardActions = moveTo(painFocus),
-                                singleLine = true,
-                                modifier = Modifier.weight(1f).focusRequester(rrFocus)
-                            )
-                            OutlinedTextField(
-                                value = pain,
-                                onValueChange = { pain = it.filter { c -> c.isDigit() }.take(2) },
-                                label = { Text("Pain 0–10") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
-                                keyboardActions = moveTo(notesFocus),
-                                singleLine = true,
-                                modifier = Modifier.weight(1f).focusRequester(painFocus)
-                            )
-                        }
+                        val tempVal = temp.toFloatOrNull()
+                        ClinicalFloatSliderField(
+                            label = if (ar) "الحرارة (Temp)" else "Temperature",
+                            value = tempVal ?: 37.0f,
+                            onValueChange = { temp = String.format(Locale.US, "%.1f", it) },
+                            minValue = 35.0f,
+                            maxValue = 41.5f,
+                            step = 0.1f,
+                            unit = "°C",
+                            isUnset = tempVal == null,
+                            accentColor = if (tempVal != null && tempVal >= 38.0f) ClinicalPalette.criticalFg else MaterialTheme.colorScheme.primary
+                        )
+
+                        val rrVal = rr.toIntOrNull()
+                        ClinicalIntSliderField(
+                            label = if (ar) "معدل التنفس (RR)" else "Respiratory Rate",
+                            value = rrVal ?: 18,
+                            onValueChange = { rr = it.toString() },
+                            range = 8..40,
+                            step = 1,
+                            unit = "/min",
+                            isUnset = rrVal == null,
+                            accentColor = if (rrVal != null && (rrVal >= 24 || rrVal <= 10)) ClinicalPalette.criticalFg else MaterialTheme.colorScheme.primary
+                        )
+
+                        OutlinedTextField(
+                            value = rbs,
+                            onValueChange = { rbs = it.filter { c -> c.isDigit() }.take(3) },
+                            label = { Text("RBS (mg/dL)") },
+                            placeholder = { Text("120") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        ClinicalPainSlider(
+                            painScore = pain ?: 0,
+                            onPainScoreChange = { pain = it }
+                        )
+
                         ClinicalTimeInputRow(
                             label = "Reading Time",
                             timeText = timeText,
@@ -762,21 +1186,22 @@ fun QuickVitalsDialog(
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth().focusRequester(notesFocus)
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
             }
         },
         confirmButton = {
-            val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+            val haptic = LocalHapticFeedback.current
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                val hasAny = sbp.isNotBlank() || hr.isNotBlank() || spo2.isNotBlank() || temp.isNotBlank() || rbs.isNotBlank() || gcs < 15
-                if (nextRoomButtonLabel != null && onSaveAndNext != null) {
+                val hasAny = sbp.isNotBlank() || hr.isNotBlank() || spo2.isNotBlank() || temp.isNotBlank() || rbs.isNotBlank() || gcs < 15 || pain != null
+                if (!isEditing && nextRoomButtonLabel != null && onSaveAndNext != null) {
                     TextButton(
                         enabled = hasAny,
                         onClick = {
-                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSaveAndNext(buildVital())
                         }
                     ) { Text(nextRoomButtonLabel) }
@@ -784,10 +1209,10 @@ fun QuickVitalsDialog(
                 TextButton(
                     enabled = hasAny,
                     onClick = {
-                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         onSave(buildVital())
                     }
-                ) { Text("Save") }
+                ) { Text(if (isEditing) (if (ar) "حفظ التعديل" else "Update") else "Save") }
             }
         },
         dismissButton = {
@@ -797,7 +1222,8 @@ fun QuickVitalsDialog(
 }
 
 /**
- * Quick Complaint / Clinical Event Dialog with Start/End Time and customizable quick-symptom presets.
+ * Quick Complaint / Clinical Event Dialog — supports BOTH Logging new events and Editing existing ones,
+ * with Event Type Select Menu, Severity Segmented Control, and optional Contacted Doctor Picker.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -806,16 +1232,28 @@ fun QuickEventDialog(
     customEventPresets: List<String>,
     onAddCustomPreset: (String) -> Unit,
     onDismiss: () -> Unit,
-    onSave: (ClinicalEventEntity) -> Unit
+    onSave: (ClinicalEventEntity) -> Unit,
+    existingEvent: ClinicalEventEntity? = null,
+    doctors: List<DoctorEntity> = emptyList()
 ) {
-    var title by remember { mutableStateOf("") }
-    var details by remember { mutableStateOf("") }
-    var eventType by remember { mutableStateOf(EventType.COMPLAINT) }
-    var severity by remember { mutableStateOf(EventSeverity.INFO) }
-    var startTime by remember { mutableStateOf(ClinicalTimeUtils.formatTime24(System.currentTimeMillis())) }
-    var endTime by remember { mutableStateOf("") }
-    var showAddPreset by remember { mutableStateOf(false) }
-    var newPreset by remember { mutableStateOf("") }
+    val ar = L10n.isArabic
+    val isEditing = existingEvent != null
+    val key = existingEvent?.id ?: -patient.id
+
+    var title by remember(key) { mutableStateOf(existingEvent?.title.orEmpty()) }
+    var details by remember(key) { mutableStateOf(existingEvent?.details.orEmpty()) }
+    var eventType by remember(key) { mutableStateOf(existingEvent?.eventType ?: EventType.COMPLAINT) }
+    var severity by remember(key) { mutableStateOf(existingEvent?.severity ?: EventSeverity.INFO) }
+    var contactedPerson by remember(key) { mutableStateOf(existingEvent?.contactedPerson.orEmpty()) }
+    var doctorResponse by remember(key) { mutableStateOf(existingEvent?.doctorResponse.orEmpty()) }
+    var startTime by remember(key) {
+        mutableStateOf(ClinicalTimeUtils.formatTime24(existingEvent?.createdAt ?: System.currentTimeMillis()))
+    }
+    var endTime by remember(key) {
+        mutableStateOf(existingEvent?.endAt?.let { ClinicalTimeUtils.formatTime24(it) }.orEmpty())
+    }
+    var showAddPreset by remember(key) { mutableStateOf(false) }
+    var newPreset by remember(key) { mutableStateOf("") }
 
     val builtInPresets = listOf(
         "Chest Pain", "Dyspnea", "BP Spike", "Hypotension", "Fever",
@@ -824,50 +1262,70 @@ fun QuickEventDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.fillMaxWidth(0.94f),
-        title = { Text("Room ${patient.roomNumber} — Log Event") },
+        title = {
+            Text(
+                if (isEditing) {
+                    if (ar) "غرفة ${patient.roomNumber} — تعديل الحدث" else "Room ${patient.roomNumber} — Edit Event"
+                } else {
+                    "Room ${patient.roomNumber} — Log Event"
+                }
+            )
+        },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 520.dp)
+                    .heightIn(max = 530.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Quick Symptoms / Events", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    (builtInPresets + customEventPresets).distinct().forEach { preset ->
+                ClinicalSelectDropdown(
+                    label = if (ar) "نوع الحدث" else "Event Type",
+                    options = EventType.entries,
+                    selected = eventType,
+                    onSelect = { eventType = it },
+                    optionLabel = { L10n.t(it.label) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (!isEditing) {
+                    Text("Quick Symptoms / Events", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        (builtInPresets + customEventPresets).distinct().forEach { preset ->
+                            FilterChip(
+                                selected = title == preset,
+                                onClick = { title = preset },
+                                label = { Text(preset, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
                         FilterChip(
-                            selected = title == preset,
-                            onClick = { title = preset },
-                            label = { Text(preset, style = MaterialTheme.typography.labelSmall) }
+                            selected = showAddPreset,
+                            onClick = { showAddPreset = !showAddPreset },
+                            label = { Text("+ Custom") }
                         )
                     }
-                    FilterChip(
-                        selected = showAddPreset,
-                        onClick = { showAddPreset = !showAddPreset },
-                        label = { Text("+ Custom") }
-                    )
-                }
 
-                if (showAddPreset) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedTextField(
-                            value = newPreset,
-                            onValueChange = { newPreset = it },
-                            label = { Text("New Quick Event") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = {
-                            if (newPreset.isNotBlank()) {
-                                onAddCustomPreset(newPreset.trim())
-                                title = newPreset.trim()
-                                newPreset = ""
-                                showAddPreset = false
-                            }
-                        }) { Text("Add") }
+                    if (showAddPreset) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedTextField(
+                                value = newPreset,
+                                onValueChange = { newPreset = it },
+                                label = { Text("New Quick Event") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = {
+                                if (newPreset.isNotBlank()) {
+                                    onAddCustomPreset(newPreset.trim())
+                                    title = newPreset.trim()
+                                    newPreset = ""
+                                    showAddPreset = false
+                                }
+                            }) { Text("Add") }
+                        }
                     }
                 }
 
@@ -876,6 +1334,7 @@ fun QuickEventDialog(
                     onValueChange = { title = it },
                     label = { Text("Event / Complaint Title*") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -883,17 +1342,34 @@ fun QuickEventDialog(
                     onValueChange = { details = it },
                     label = { Text("Details / Assessment / Action Taken") },
                     minLines = 2,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    EventSeverity.entries.forEach { sev ->
-                        FilterChip(
-                            selected = severity == sev,
-                            onClick = { severity = sev },
-                            label = { Text(sev.label) }
-                        )
-                    }
+                ExpressiveConnectedToggleRow(
+                    labels = EventSeverity.entries.map { L10n.t(it.label) },
+                    selectedIndex = EventSeverity.entries.indexOf(severity).coerceAtLeast(0),
+                    onSelect = { severity = EventSeverity.entries[it] }
+                )
+
+                if (eventType in listOf(EventType.DOCTOR_CALL, EventType.DOCTOR_VISIT) || contactedPerson.isNotBlank() || doctorResponse.isNotBlank()) {
+                    ClinicalDoctorSelectField(
+                        label = if (ar) "الطبيب المتواصل معه" else "Contacted Doctor",
+                        value = contactedPerson,
+                        onValueChange = { contactedPerson = it },
+                        doctors = doctors,
+                        role = DoctorRole.CONSULTANT,
+                        specialty = patient.specialty,
+                        customSpecialtyLabel = patient.customSpecialtyLabel
+                    )
+                    OutlinedTextField(
+                        value = doctorResponse,
+                        onValueChange = { doctorResponse = it },
+                        label = { Text(if (ar) "رد الطبيب / التعليمات" else "Doctor's Response") },
+                        minLines = 2,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
 
                 ClinicalTimeInputRow(
@@ -906,6 +1382,7 @@ fun QuickEventDialog(
                     onValueChange = { endTime = it },
                     label = { Text("End Time (optional, e.g. 16:30)") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -915,21 +1392,23 @@ fun QuickEventDialog(
                 enabled = title.isNotBlank(),
                 onClick = {
                     val now = System.currentTimeMillis()
-                    val st = ClinicalTimeUtils.parseClinicalTime(startTime, now) ?: now
+                    val base = existingEvent?.createdAt ?: now
+                    val st = ClinicalTimeUtils.parseClinicalTime(startTime, base) ?: base
                     val en = ClinicalTimeUtils.parseEndTimeAfter(endTime, st, now)
                     onSave(
-                        ClinicalEventEntity(
-                            patientId = patient.id,
+                        (existingEvent ?: ClinicalEventEntity(patientId = patient.id, eventType = eventType, title = title.trim())).copy(
                             eventType = eventType,
                             severity = severity,
                             title = title.trim(),
                             details = details.trim(),
+                            contactedPerson = contactedPerson.trim(),
+                            doctorResponse = doctorResponse.trim(),
                             createdAt = st,
                             endAt = en
                         )
                     )
                 }
-            ) { Text("Save Event") }
+            ) { Text(if (isEditing) (if (ar) "حفظ التعديل" else "Update Event") else "Save Event") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
@@ -938,9 +1417,7 @@ fun QuickEventDialog(
 }
 
 /**
- * Doctor Call & Round Visit Order Dispatcher:
- * Log WHO you called (Consultant / Resident), WHEN, WHAT they said, AND instantly dispatch
- * multiple resulting orders straight into Drug Sheet, Once Sheet, Lab/Rad/Blood/Consult, and Tasks!
+ * Doctor Call & Round Visit Order Dispatcher upgraded with Select Menus, Doctor Roster Picker, and Reminder Slider.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -959,6 +1436,7 @@ fun DoctorCallDispatcherDialog(
         orders: List<DispatchedOrderDraft>
     ) -> Unit
 ) {
+    val ar = L10n.isArabic
     var eventType by remember { mutableStateOf(EventType.DOCTOR_CALL) }
     var contactedPerson by remember {
         mutableStateOf(patient.attendingDoctorName.ifBlank { patient.residentName })
@@ -969,46 +1447,63 @@ fun DoctorCallDispatcherDialog(
     var response by remember { mutableStateOf("") }
 
     val queuedOrders = remember { mutableStateListOf<DispatchedOrderDraft>() }
-    var orderKind by remember { mutableStateOf("DRUG") } // DRUG, ONCE, LAB, RAD, BLOOD, CONSULT, TASK
+    val orderKinds = remember {
+        listOf(
+            "DRUG" to "Drug Sheet",
+            "ONCE" to "Once Sheet",
+            "LAB" to "Lab",
+            "RAD" to "Radiology",
+            "BLOOD" to "Blood",
+            "CONSULT" to "Consult",
+            "TASK" to "Follow-Up"
+        )
+    }
+    var orderKind by remember { mutableStateOf("DRUG") }
     var orderPrimary by remember { mutableStateOf("") }
     var orderDose by remember { mutableStateOf("") }
     var orderFreq by remember { mutableStateOf("q12h") }
-    var orderDueMin by remember { mutableStateOf("60") }
+    var orderDueMin by remember { mutableIntStateOf(60) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.fillMaxWidth(0.94f),
         title = { Text("Room ${patient.roomNumber} — Doctor Contact") },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 520.dp)
+                    .heightIn(max = 530.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(
-                        selected = eventType == EventType.DOCTOR_CALL,
-                        onClick = {
+                ExpressiveConnectedToggleRow(
+                    labels = listOf(if (ar) "مكالمة تليفون" else "Phone / Call", if (ar) "مرور دكتور" else "Doctor Round Visit"),
+                    selectedIndex = if (eventType == EventType.DOCTOR_CALL) 0 else 1,
+                    onSelect = { idx ->
+                        if (idx == 0) {
                             eventType = EventType.DOCTOR_CALL
                             contactMode = "Phone Call"
-                        },
-                        label = { Text("Phone / Call") }
-                    )
-                    FilterChip(
-                        selected = eventType == EventType.DOCTOR_VISIT,
-                        onClick = {
+                        } else {
                             eventType = EventType.DOCTOR_VISIT
                             contactMode = "In-Person Round"
-                        },
-                        label = { Text("Doctor Round Visit") }
+                        }
+                    }
+                )
+
+                // Quick pick Attending, Resident, or Administrative Resident Escalation (Dr. Shadad Protocol!)
+                val adminRes = remember(doctors) {
+                    com.andalushospital.warddoctor.domain.AlAndalusDutyRoutingEngine.findAdministrativeResident(doctors)
+                }
+                val responsibleRes = remember(doctors, patient.specialty, patient.customSpecialtyLabel, patient.primaryDiagnosis) {
+                    com.andalushospital.warddoctor.domain.AlAndalusDutyRoutingEngine.findResponsibleResidentForPatient(
+                        doctors = doctors,
+                        specialty = patient.specialty,
+                        customSpecialtyLabel = patient.customSpecialtyLabel,
+                        diagnosis = patient.primaryDiagnosis
                     )
                 }
-
-                // Quick pick Attending or Resident
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (patient.attendingDoctorName.isNotBlank()) {
                         FilterChip(
                             selected = contactedPerson == patient.attendingDoctorName,
@@ -1016,21 +1511,45 @@ fun DoctorCallDispatcherDialog(
                             label = { Text("Attending: ${patient.attendingDoctorName}") }
                         )
                     }
-                    if (patient.residentName.isNotBlank()) {
+                    val resCandidate = patient.residentName.ifBlank { responsibleRes?.name.orEmpty() }
+                    if (resCandidate.isNotBlank()) {
                         FilterChip(
-                            selected = contactedPerson == patient.residentName,
-                            onClick = { contactedPerson = patient.residentName },
-                            label = { Text("Resident: ${patient.residentName}") }
+                            selected = contactedPerson == resCandidate,
+                            onClick = { contactedPerson = resCandidate },
+                            label = { Text("Resident: $resCandidate") }
+                        )
+                    }
+                    if (adminRes != null) {
+                        FilterChip(
+                            selected = contactedPerson == adminRes.name,
+                            onClick = {
+                                contactedPerson = adminRes.name
+                                if (reason.isBlank()) {
+                                    reason = if (ar) "تصعيد للنائب الإداري (عدم رد نائب التخصص)"
+                                    else "Escalation to Administrative Resident (specialty resident no answer)"
+                                }
+                            },
+                            label = {
+                                Text(
+                                    if (ar) "تصعيد: النائب الإداري (${adminRes.name})"
+                                    else "Escalate: Admin Res (${adminRes.name})",
+                                    color = ClinicalPalette.criticalFg,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         )
                     }
                 }
 
-                OutlinedTextField(
+                ClinicalDoctorSelectField(
+                    label = if (ar) "اسم الدكتور / النائب*" else "Doctor / Resident Name*",
                     value = contactedPerson,
                     onValueChange = { contactedPerson = it },
-                    label = { Text("Doctor / Resident Name*") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    doctors = doctors,
+                    role = DoctorRole.CONSULTANT,
+                    specialty = patient.specialty,
+                    customSpecialtyLabel = patient.customSpecialtyLabel,
+                    diagnosis = patient.primaryDiagnosis
                 )
                 OutlinedTextField(
                     value = reason,
@@ -1038,6 +1557,7 @@ fun DoctorCallDispatcherDialog(
                     label = { Text("Reason / Complication Reported") },
                     placeholder = { Text("e.g. BP 170/100 + chest tightness") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -1045,6 +1565,7 @@ fun DoctorCallDispatcherDialog(
                     onValueChange = { response = it },
                     label = { Text("Doctor's Response / Verbal Orders") },
                     minLines = 2,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -1056,23 +1577,14 @@ fun DoctorCallDispatcherDialog(
                     color = MaterialTheme.colorScheme.primary
                 )
 
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    listOf(
-                        "DRUG" to "Drug Sheet",
-                        "ONCE" to "Once Sheet",
-                        "LAB" to "Lab",
-                        "RAD" to "Radiology",
-                        "BLOOD" to "Blood",
-                        "CONSULT" to "Consult",
-                        "TASK" to "Follow-Up"
-                    ).forEach { (k, lbl) ->
-                        FilterChip(
-                            selected = orderKind == k,
-                            onClick = { orderKind = k },
-                            label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
-                        )
-                    }
-                }
+                ClinicalSelectDropdown(
+                    label = if (ar) "نوع الأمر الطبي" else "Order Destination",
+                    options = orderKinds,
+                    selected = orderKinds.firstOrNull { it.first == orderKind } ?: orderKinds.first(),
+                    onSelect = { orderKind = it.first },
+                    optionLabel = { L10n.t(it.second) },
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 OutlinedTextField(
                     value = orderPrimary,
@@ -1091,6 +1603,7 @@ fun DoctorCallDispatcherDialog(
                         )
                     },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -1102,26 +1615,28 @@ fun DoctorCallDispatcherDialog(
                             label = { Text("Dose + Route") },
                             placeholder = { Text("40mg IV") },
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.weight(1f)
                         )
                         if (orderKind == "DRUG") {
-                            OutlinedTextField(
-                                value = orderFreq,
-                                onValueChange = { orderFreq = it },
-                                label = { Text("Freq") },
-                                singleLine = true,
-                                modifier = Modifier.weight(0.7f)
+                            ClinicalSelectDropdown(
+                                label = if (ar) "التكرار" else "Freq",
+                                options = listOf("OD", "BD", "TDS", "QID", "q6h", "q8h", "q12h", "PRN"),
+                                selected = orderFreq,
+                                onSelect = { orderFreq = it },
+                                optionLabel = { it },
+                                modifier = Modifier.weight(0.75f)
                             )
                         }
                     }
                 } else if (orderKind == "TASK") {
-                    OutlinedTextField(
+                    ClinicalIntSliderField(
+                        label = if (ar) "التنبيه بعد" else "Remind After",
                         value = orderDueMin,
-                        onValueChange = { orderDueMin = it.filter { c -> c.isDigit() }.take(4) },
-                        label = { Text("Remind after (minutes)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        onValueChange = { orderDueMin = it },
+                        range = 15..240,
+                        step = 15,
+                        unit = if (ar) "دقيقة" else "min"
                     )
                 }
 
@@ -1138,7 +1653,7 @@ fun DoctorCallDispatcherDialog(
                             else -> DispatchedOrderDraft.MonitoringTask(
                                 title = orderPrimary.trim(),
                                 category = TaskCategory.VITALS_FOLLOWUP,
-                                dueInMinutes = orderDueMin.toIntOrNull() ?: 60,
+                                dueInMinutes = orderDueMin,
                                 isUrgent = true
                             )
                         }
@@ -1158,11 +1673,11 @@ fun DoctorCallDispatcherDialog(
                         queuedOrders.forEachIndexed { i, item ->
                             Surface(
                                 color = MaterialTheme.colorScheme.secondaryContainer,
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(

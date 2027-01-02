@@ -55,6 +55,7 @@ import kotlinx.coroutines.withContext
 data class AiUiState(
     val isLoading: Boolean = false,
     val isTestingConnection: Boolean = false,
+    val isRefiningOrAuditing: Boolean = false,
     val loadingLabel: String = "",
     val activeProvider: AiProvider = AiProvider.GROQ,
     val activeModelLabel: String = "",
@@ -68,13 +69,15 @@ data class AiUiState(
     val error: String? = null,
     val technicalErrorLog: String? = null,
     val extractionResult: AiExtractionResult? = null,
+    val chatTurns: List<com.andalushospital.warddoctor.ai.AiChatTurn> = emptyList(),
     val residentScheduleResult: com.andalushospital.warddoctor.ai.AiResidentScheduleResult? = null,
     val lastApplySummary: AiApplySummary? = null,
     val testResult: String? = null,
     val availableModels: List<String> = emptyList(),
     val availableModelsByProvider: Map<AiProvider, List<String>> = emptyMap(),
     val providerTestStatus: Map<AiProvider, String> = emptyMap(),
-    val polishedSbar: String? = null
+    val polishedSbar: String? = null,
+    val quotaRefreshTick: Int = 0
 )
 
 class WardViewModel(application: Application) : AndroidViewModel(application) {
@@ -87,6 +90,12 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
     private val aiApplier = AiClinicalApplier(repository)
     private var activeAiJob: Job? = null
     private var lastAiRetryRunner: ((AiProvider?) -> Unit)? = null
+
+    // Retained solely during active review so 120% Self-Audit & Follow-Up Chat can re-inspect original pages/voice!
+    private var lastReviewJpegPages: List<ByteArray> = emptyList()
+    private var lastReviewAudioBytes: ByteArray? = null
+    private var lastReviewRawText: String = ""
+    private var lastReviewFocusRoom: Int? = null
 
     val sessionPrefs: StateFlow<WardSessionPrefs> = preferences.sessionFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, WardSessionPrefs())
@@ -130,6 +139,12 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
     val dischargedPatients: StateFlow<List<PatientEntity>> = repository.observeDischargedPatients()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    private val _savedConsultantSchedule = MutableStateFlow(
+        com.andalushospital.warddoctor.domain.ConsultantScheduleEngine.loadSchedule(application)
+    )
+    val savedConsultantSchedule: StateFlow<com.andalushospital.warddoctor.domain.SavedConsultantSchedule> =
+        _savedConsultantSchedule.asStateFlow()
+
     private val _aiState = MutableStateFlow(AiUiState())
     val aiState: StateFlow<AiUiState> = _aiState.asStateFlow()
 
@@ -137,6 +152,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
     init {
+        com.andalushospital.warddoctor.ai.AiQuotaTracker.init(application)
         viewModelScope.launch {
             repository.ensureDefaultFloors()
             val prefs = preferences.sessionFlow.first()
@@ -144,6 +160,18 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                 repository.seedDemoIfEmpty()
                 preferences.markDemoSeeded()
             }
+            val ar = prefs.appLanguage != "en"
+            com.andalushospital.warddoctor.notifications.WardNotificationManager.ensureChannels(
+                getApplication(),
+                prefs.notifications,
+                ar = ar
+            )
+            // Automatically activate today's exact consultants whenever a Monthly Consultant Schedule is stored!
+            com.andalushospital.warddoctor.domain.ConsultantScheduleEngine.syncTodaysConsultantsToRepository(
+                context = getApplication(),
+                repository = repository,
+                ar = ar
+            )
         }
     }
 
@@ -237,10 +265,128 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         val clamped = hours.coerceIn(1, 24)
         viewModelScope.launch {
             preferences.setVitalsIntervalHours(clamped)
-            val ar = sessionPrefs.value.appLanguage != "en"
+            val prefs = sessionPrefs.value
+            val ar = prefs.appLanguage != "en"
+            com.andalushospital.warddoctor.notifications.WardNotificationManager.scheduleVitalsRoundReminder(
+                context = getApplication(),
+                intervalHours = clamped,
+                floorTitle = activeFloor.value.title,
+                prefs = prefs.notifications,
+                ar = ar
+            )
             showMessage(
-                if (ar) "تم تحديث فترة قياس العلامات: كل $clamped ساعة"
-                else "Vitals round interval set to every ${clamped}h"
+                if (ar) "تم تحديث فترة قياس العلامات وجدولة التنبيه: كل $clamped ساعة"
+                else "Vitals round interval & alert set to every ${clamped}h"
+            )
+        }
+    }
+
+    // ==================== 4-Sound Customizable Notifications ====================
+
+    fun setNotificationMasterEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setNotificationMasterEnabled(enabled)
+            val updated = preferences.sessionFlow.first()
+            com.andalushospital.warddoctor.notifications.WardNotificationManager.ensureChannels(
+                getApplication(), updated.notifications, ar = updated.appLanguage != "en"
+            )
+        }
+    }
+
+    fun setNotificationVibrationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setNotificationVibrationEnabled(enabled)
+            val updated = preferences.sessionFlow.first()
+            com.andalushospital.warddoctor.notifications.WardNotificationManager.ensureChannels(
+                getApplication(), updated.notifications, ar = updated.appLanguage != "en"
+            )
+        }
+    }
+
+    fun setCategoryNotificationEnabled(
+        category: com.andalushospital.warddoctor.notifications.WardNotificationCategory,
+        enabled: Boolean
+    ) {
+        viewModelScope.launch {
+            preferences.setCategoryNotificationEnabled(category, enabled)
+            val updated = preferences.sessionFlow.first()
+            com.andalushospital.warddoctor.notifications.WardNotificationManager.ensureChannels(
+                getApplication(), updated.notifications, ar = updated.appLanguage != "en"
+            )
+        }
+    }
+
+    fun setCategorySoundSpec(
+        category: com.andalushospital.warddoctor.notifications.WardNotificationCategory,
+        soundSpec: String
+    ) {
+        viewModelScope.launch {
+            preferences.setCategorySoundSpec(category, soundSpec)
+            val updated = preferences.sessionFlow.first()
+            val ar = updated.appLanguage != "en"
+            com.andalushospital.warddoctor.notifications.WardNotificationManager.ensureChannels(
+                getApplication(), updated.notifications, ar = ar
+            )
+            val toneName = com.andalushospital.warddoctor.notifications.WardNotificationManager.soundDisplayLabel(soundSpec, ar)
+            showMessage(
+                if (ar) "تم تحديث صوت ${category.titleAr}: $toneName ✓"
+                else "Updated ${category.titleEn} sound: $toneName ✓"
+            )
+        }
+    }
+
+    fun resetNotificationSoundsToDefaults() {
+        viewModelScope.launch {
+            preferences.resetNotificationSoundsToDefaults()
+            val updated = preferences.sessionFlow.first()
+            val ar = updated.appLanguage != "en"
+            com.andalushospital.warddoctor.notifications.WardNotificationManager.ensureChannels(
+                getApplication(), updated.notifications, ar = ar
+            )
+            showMessage(
+                if (ar) "تمت استعادة الـ 4 أصوات المميزة الافتراضية ✓"
+                else "Restored 4 default clinical alert sounds ✓"
+            )
+        }
+    }
+
+    fun previewNotificationSound(soundSpec: String) {
+        com.andalushospital.warddoctor.notifications.WardNotificationManager.previewSound(getApplication(), soundSpec)
+    }
+
+    fun sendTestNotification(category: com.andalushospital.warddoctor.notifications.WardNotificationCategory) {
+        viewModelScope.launch {
+            val prefs = preferences.sessionFlow.first()
+            val ar = prefs.appLanguage != "en"
+            val sent = com.andalushospital.warddoctor.notifications.WardNotificationManager.sendTestNotification(
+                context = getApplication(),
+                category = category,
+                prefs = prefs.notifications,
+                ar = ar
+            )
+            if (!sent) {
+                showMessage(
+                    if (ar) "تأكد من تفعيل إذن الإشعارات وتفعيل هذه الفئة أولاً"
+                    else "Please grant Notification permission & enable this alert category first"
+                )
+            }
+        }
+    }
+
+    fun scheduleVitalsRoundNow() {
+        viewModelScope.launch {
+            val prefs = preferences.sessionFlow.first()
+            val ar = prefs.appLanguage != "en"
+            com.andalushospital.warddoctor.notifications.WardNotificationManager.scheduleVitalsRoundReminder(
+                context = getApplication(),
+                intervalHours = prefs.vitalsIntervalHours,
+                floorTitle = activeFloor.value.title,
+                prefs = prefs.notifications,
+                ar = ar
+            )
+            showMessage(
+                if (ar) "تم ضبط تنبيه لفة الفيتله القادمة بعد ${prefs.vitalsIntervalHours} ساعات بصوت الفيتله ✓"
+                else "Scheduled next Vitals Round alert in ${prefs.vitalsIntervalHours}h ✓"
             )
         }
     }
@@ -302,6 +448,89 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setGeminiQuotaFallbackPolicy(policy: com.andalushospital.warddoctor.ai.GeminiQuotaFallbackPolicy) {
+        viewModelScope.launch {
+            preferences.setGeminiQuotaFallbackPolicy(policy)
+            _aiState.update { it.copy(quotaRefreshTick = it.quotaRefreshTick + 1) }
+            val ar = sessionPrefs.value.appLanguage != "en"
+            showMessage(
+                if (ar) "خطة التبديل عند انتهاء الـ Quota: ${policy.labelAr} ✓"
+                else "Quota fallback policy: ${policy.labelEn} ✓"
+            )
+        }
+    }
+
+    fun addGeminiKeyProfile(label: String, rawApiKey: String) {
+        val cleanKey = rawApiKey.trim().trim('"', '\'').replace("\n", "").replace("\r", "")
+        if (cleanKey.length < 8) {
+            val ar = sessionPrefs.value.appLanguage != "en"
+            showMessage(if (ar) "أدخل مفتاح Gemini API صحيح أولاً" else "Please enter a valid Gemini API key")
+            return
+        }
+        viewModelScope.launch {
+            val existing = sessionPrefs.value.allGeminiKeyProfiles().toMutableList()
+            val cleanLabel = label.trim().ifBlank { "حساب Google #${existing.size + 1}" }
+            val idx = existing.indexOfFirst { it.cleanKey == cleanKey }
+            if (idx >= 0) {
+                existing[idx] = existing[idx].copy(label = cleanLabel)
+            } else {
+                existing.add(
+                    com.andalushospital.warddoctor.ai.GeminiKeyProfile(
+                        id = "acct_${System.currentTimeMillis()}_${existing.size}",
+                        label = cleanLabel,
+                        apiKey = cleanKey
+                    )
+                )
+            }
+            preferences.saveGeminiKeyProfiles(existing)
+            if (existing.size == 1) {
+                preferences.setActiveAiProvider(AiProvider.GEMINI)
+            }
+            _aiState.update { it.copy(quotaRefreshTick = it.quotaRefreshTick + 1) }
+            val ar = sessionPrefs.value.appLanguage != "en"
+            showMessage(
+                if (ar) "تمت إضافة $cleanLabel بنجاح — إجمالي حسابات Gemini: ${existing.size} ✓"
+                else "Added $cleanLabel — total Gemini accounts: ${existing.size} ✓"
+            )
+        }
+    }
+
+    fun removeGeminiKeyProfile(profileId: String) {
+        viewModelScope.launch {
+            val remaining = sessionPrefs.value.allGeminiKeyProfiles().filter { it.id != profileId }
+            preferences.saveGeminiKeyProfiles(remaining)
+            _aiState.update { it.copy(quotaRefreshTick = it.quotaRefreshTick + 1) }
+            val ar = sessionPrefs.value.appLanguage != "en"
+            showMessage(if (ar) "تم حذف الحساب من القائمة" else "Removed Gemini account")
+        }
+    }
+
+    fun promoteGeminiKeyProfile(profileId: String) {
+        viewModelScope.launch {
+            val all = sessionPrefs.value.allGeminiKeyProfiles().toMutableList()
+            val idx = all.indexOfFirst { it.id == profileId }
+            if (idx > 0) {
+                val chosen = all.removeAt(idx)
+                all.add(0, chosen)
+                preferences.saveGeminiKeyProfiles(all)
+                _aiState.update { it.copy(quotaRefreshTick = it.quotaRefreshTick + 1) }
+                val ar = sessionPrefs.value.appLanguage != "en"
+                showMessage(
+                    if (ar) "أصبح ${chosen.label} الحساب الأساسي لـ Gemini ✓"
+                    else "${chosen.label} is now primary Gemini account ✓"
+                )
+            }
+        }
+    }
+
+    fun resetLocalQuotaCounters() {
+        com.andalushospital.warddoctor.ai.AiQuotaTracker.clearAll()
+        com.andalushospital.warddoctor.ai.AiModelHealthTracker.clearAll()
+        _aiState.update { it.copy(quotaRefreshTick = it.quotaRefreshTick + 1) }
+        val ar = sessionPrefs.value.appLanguage != "en"
+        showMessage(if (ar) "تم تصفير عدادات الـ Quota وفترات التهدئة ✓" else "Reset local quota & cooldown counters ✓")
+    }
+
     fun setGeminiBackupApiKeys(rawKeys: String) {
         viewModelScope.launch {
             preferences.setGeminiBackupApiKeys(rawKeys)
@@ -359,8 +588,14 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updatePatient(patient: PatientEntity) {
-        viewModelScope.launch { repository.updatePatient(patient) }
+    fun updatePatient(patient: PatientEntity, showToast: Boolean = false) {
+        viewModelScope.launch {
+            repository.updatePatient(patient)
+            if (showToast) {
+                val ar = sessionPrefs.value.appLanguage != "en"
+                showMessage(if (ar) "تم حفظ تعديلات المريض ✓" else "Patient details saved ✓")
+            }
+        }
     }
 
     fun dischargePatient(patient: PatientEntity, onDone: () -> Unit = {}) {
@@ -382,7 +617,35 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
     fun recordVital(vital: VitalSignEntity, showToast: Boolean = true) {
         viewModelScope.launch {
             repository.recordVitalSign(vital)
+            val prefs = sessionPrefs.value
+            val ar = prefs.appLanguage != "en"
+            val news = com.andalushospital.warddoctor.domain.News2Calculator.evaluate(vital)
+            val redFlags = com.andalushospital.warddoctor.domain.VitalAlertEvaluator.evaluate(vital, prefs.vitalThresholds)
+            if ((news.totalScore >= 7 || redFlags.hasAlert) &&
+                prefs.notifications.isCategoryEnabled(com.andalushospital.warddoctor.notifications.WardNotificationCategory.CRITICAL)
+            ) {
+                val matchedPatient = allActiveCharts.value.firstOrNull { it.patient.id == vital.patientId }?.patient
+                val roomTag = matchedPatient?.let { if (ar) "غرفة ${it.roomNumber} (${it.fullName})" else "Room ${it.roomNumber} (${it.fullName})" }.orEmpty()
+                val summary = (redFlags.triggeredFlags + if (news.totalScore >= 7) listOf("NEWS2 ${news.totalScore}") else emptyList()).joinToString(" • ")
+                com.andalushospital.warddoctor.notifications.WardNotificationManager.showNotification(
+                    context = getApplication(),
+                    category = com.andalushospital.warddoctor.notifications.WardNotificationCategory.CRITICAL,
+                    notificationId = (91000 + (vital.patientId % 9000L)).toInt(),
+                    title = if (ar) "🚨 تنبيه علامات حرجة — $roomTag" else "🚨 Critical Vitals Alert — $roomTag",
+                    body = summary.ifBlank { if (ar) "تحتاج تقييماً فورياً" else "Requires immediate bedside review" },
+                    prefs = prefs.notifications,
+                    ar = ar
+                )
+            }
             if (showToast) showMessage("Vitals recorded")
+        }
+    }
+
+    fun updateVital(vital: VitalSignEntity) {
+        viewModelScope.launch {
+            repository.updateVitalSign(vital)
+            val ar = sessionPrefs.value.appLanguage != "en"
+            showMessage(if (ar) "تم تحديث العلامات الحيوية ✓" else "Vitals updated ✓")
         }
     }
 
@@ -401,6 +664,14 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateMedication(med: MedicationEntity) {
+        viewModelScope.launch {
+            repository.updateMedication(med)
+            val ar = sessionPrefs.value.appLanguage != "en"
+            showMessage(if (ar) "تم تحديث الدواء ✓" else "Medication updated ✓")
+        }
+    }
+
     fun toggleMedicationPaper(med: MedicationEntity) {
         viewModelScope.launch { repository.toggleMedicationPaperCharted(med) }
     }
@@ -409,7 +680,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             val next = !med.isAdministered
-            repository.addMedication(
+            repository.updateMedication(
                 med.copy(
                     isAdministered = next,
                     administeredAt = if (next) (med.administeredAt ?: now) else null
@@ -434,7 +705,11 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateClinicalOrder(order: ClinicalOrderEntity) {
-        viewModelScope.launch { repository.updateClinicalOrder(order) }
+        viewModelScope.launch {
+            repository.updateClinicalOrder(order)
+            val ar = sessionPrefs.value.appLanguage != "en"
+            showMessage(if (ar) "تم تحديث الطلب ✓" else "Order updated ✓")
+        }
     }
 
     fun toggleOrderPaper(order: ClinicalOrderEntity) {
@@ -449,6 +724,14 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.logClinicalEvent(event)
             showMessage("Clinical event logged")
+        }
+    }
+
+    fun updateEvent(event: ClinicalEventEntity) {
+        viewModelScope.launch {
+            repository.updateClinicalEvent(event)
+            val ar = sessionPrefs.value.appLanguage != "en"
+            showMessage(if (ar) "تم تحديث الحدث ✓" else "Clinical event updated ✓")
         }
     }
 
@@ -486,24 +769,74 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addTask(task: WardTaskEntity) {
         viewModelScope.launch {
-            repository.addTask(task)
+            val insertedId = repository.addTask(task)
+            val prefs = sessionPrefs.value
+            com.andalushospital.warddoctor.notifications.WardNotificationManager.scheduleTaskReminder(
+                context = getApplication(),
+                task = task.copy(id = insertedId),
+                prefs = prefs.notifications,
+                ar = prefs.appLanguage != "en"
+            )
             showMessage("Follow-up reminder added")
         }
     }
 
+    fun updateTask(task: WardTaskEntity) {
+        viewModelScope.launch {
+            repository.updateTask(task)
+            val prefs = sessionPrefs.value
+            if (task.isCompleted) {
+                com.andalushospital.warddoctor.notifications.WardNotificationManager.cancelTaskReminder(getApplication(), task.id)
+            } else {
+                com.andalushospital.warddoctor.notifications.WardNotificationManager.scheduleTaskReminder(
+                    context = getApplication(),
+                    task = task,
+                    prefs = prefs.notifications,
+                    ar = prefs.appLanguage != "en"
+                )
+            }
+            val ar = prefs.appLanguage != "en"
+            showMessage(if (ar) "تم تحديث المهمة ✓" else "Task updated ✓")
+        }
+    }
+
     fun toggleTask(task: WardTaskEntity) {
-        viewModelScope.launch { repository.toggleTaskCompleted(task) }
+        viewModelScope.launch {
+            repository.toggleTaskCompleted(task)
+            val prefs = sessionPrefs.value
+            if (!task.isCompleted) {
+                com.andalushospital.warddoctor.notifications.WardNotificationManager.cancelTaskReminder(getApplication(), task.id)
+            } else {
+                com.andalushospital.warddoctor.notifications.WardNotificationManager.scheduleTaskReminder(
+                    context = getApplication(),
+                    task = task.copy(isCompleted = false),
+                    prefs = prefs.notifications,
+                    ar = prefs.appLanguage != "en"
+                )
+            }
+        }
     }
 
     fun snoozeTask(task: WardTaskEntity, minutes: Int) {
         viewModelScope.launch {
             repository.snoozeTask(task, minutes)
+            val base = maxOf(System.currentTimeMillis(), task.dueAt ?: System.currentTimeMillis())
+            val prefs = sessionPrefs.value
+            com.andalushospital.warddoctor.notifications.WardNotificationManager.scheduleTaskReminder(
+                context = getApplication(),
+                task = task.copy(dueAt = base + minutes * 60_000L, isCompleted = false),
+                prefs = prefs.notifications,
+                ar = prefs.appLanguage != "en"
+            )
             showMessage("Snoozed +${minutes}m")
         }
     }
 
     fun deleteTask(task: WardTaskEntity) {
-        viewModelScope.launch { repository.deleteTask(task) }
+        viewModelScope.launch {
+            repository.deleteTask(task)
+            com.andalushospital.warddoctor.notifications.WardNotificationManager.cancelTaskReminder(getApplication(), task.id)
+        }
     }
 
     fun clearCompletedTasks() {
@@ -716,7 +1049,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         val combined = buildString {
-            appendLine("=== Andalus Ward v1.6.0 AI Diagnostic ===")
+            appendLine("=== Andalus Ward v1.7.0 AI Diagnostic ===")
             appendLine("Provider: ${provider.shortName} | Model: $model")
             appendLine("Steps:")
             steps.forEach { appendLine("  - $it") }
@@ -736,11 +1069,19 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         usedModel: String,
         prefs: WardSessionPrefs
     ) {
-        // Only auto-save if user had no model chosen yet — NEVER silently overwrite Helium/Hydrogen/Pro!
-        if (usedProvider == AiProvider.GEMINI && usedModel.isNotBlank() && prefs.geminiModel.isBlank() && prefs.geminiApiKey.isNotBlank()) {
+        if (usedProvider != AiProvider.GEMINI || usedModel.isBlank()) return
+        val activeKey = prefs.allGeminiApiKeys().firstOrNull().orEmpty()
+        if (activeKey.length < 8 || usedModel == prefs.geminiModel) return
+        // Auto-save when:
+        // 1) No model chosen yet, OR
+        // 2) Same-tier heavy reasoning sibling succeeded after the configured one struggled (e.g. `gemini-helium` -> `gemini-4-helium`)!
+        // Never silently downgrade a Pro choice down to Flash-Lite in Settings.
+        val sameHeavyTier = GeminiClinicalService.isHeavyReasoningModel(usedModel) &&
+            GeminiClinicalService.isHeavyReasoningModel(prefs.geminiModel)
+        if (prefs.geminiModel.isBlank() || sameHeavyTier) {
             preferences.setProviderConfig(
                 provider = AiProvider.GEMINI,
-                apiKey = prefs.geminiApiKey,
+                apiKey = activeKey,
                 model = usedModel,
                 makeActive = prefs.effectiveActiveProvider == AiProvider.GEMINI
             )
@@ -769,36 +1110,43 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     isLoading = true,
                     isTestingConnection = false,
+                    isRefiningOrAuditing = false,
                     activeProvider = startProv,
                     activeModelLabel = prefs.slotFor(startProv).effectiveModel,
                     lastUsedProvider = null,
                     lastUsedModel = "",
                     loadingLabel = "جاري تجهيز ${uris.size} صفحة للقراءة الطبية...",
                     thinkingText = "",
-                    stepLog = listOf("تحضير ${uris.size} صورة بوضوح عالٍ (1440px — ${paperSkill.labelAr})"),
+                    stepLog = listOf("تحضير ${uris.size} صورة/ملف بوضوح عالٍ (1440px — ${paperSkill.labelAr})"),
                     outputChars = 0,
                     lastDurationSec = null,
                     canRetryLastRequest = true,
                     error = null,
                     technicalErrorLog = null,
                     extractionResult = null,
+                    chatTurns = emptyList(),
                     lastApplySummary = null
                 )
             }
             val jpegList = withContext(Dispatchers.IO) {
-                uris.mapNotNull { ImagePrepHelper.uriToHighClarityJpeg(getApplication(), it) }
+                uris.flatMap { ImagePrepHelper.uriToJpegPages(getApplication(), it, maxEdgePx = 1440) }
             }
             if (jpegList.isEmpty()) {
                 _aiState.update {
                     it.copy(
                         isLoading = false,
                         error = "تعذر قراءة الصورة المختارة — جرب اختيار صورة أخرى.",
-                        technicalErrorLog = "ImagePrepHelper.uriToHighClarityJpeg returned empty for ${uris.size} URI(s).",
+                        technicalErrorLog = "ImagePrepHelper.uriToJpegPages returned empty for ${uris.size} URI(s).",
                         stepLog = it.stepLog + "✗ تعذر فك تشفير الصورة."
                     )
                 }
                 return@launch
             }
+            lastReviewJpegPages = jpegList
+            lastReviewAudioBytes = null
+            lastReviewRawText = doctorNote
+            lastReviewFocusRoom = focusRoomNumber
+
             val result = aiRouter.analyzeHandwrittenSheets(
                 prefs = prefs,
                 jpegPages = jpegList,
@@ -825,7 +1173,8 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                             lastUsedModel = outcome.usedModel,
                             thinkingText = cur.thinkingText.ifBlank { outcome.thinkingSummary },
                             error = null,
-                            technicalErrorLog = null
+                            technicalErrorLog = null,
+                            quotaRefreshTick = cur.quotaRefreshTick + 1
                         )
                     }
                 },
@@ -834,7 +1183,8 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                         cur.copy(
                             isLoading = false,
                             error = e.message ?: "تعذر تحليل الورقة",
-                            technicalErrorLog = buildSafeDiagnosticLog(e, cur.activeProvider, cur.activeModelLabel, cur.stepLog)
+                            technicalErrorLog = buildSafeDiagnosticLog(e, cur.activeProvider, cur.activeModelLabel, cur.stepLog),
+                            quotaRefreshTick = cur.quotaRefreshTick + 1
                         )
                     }
                 }
@@ -845,24 +1195,35 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
     fun processVoiceDictation(
         audioBytes: ByteArray,
         focusRoomNumber: Int? = null,
-        preferredProviderOverride: AiProvider? = null
+        preferredProviderOverride: AiProvider? = null,
+        consultFocusMode: Boolean = false
     ) {
         lastAiRetryRunner = { overrideProv ->
-            processVoiceDictation(audioBytes, focusRoomNumber, overrideProv)
+            processVoiceDictation(audioBytes, focusRoomNumber, overrideProv, consultFocusMode)
         }
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
             val prefs = sessionPrefs.value
             val startProv = preferredProviderOverride ?: prefs.effectiveActiveProvider
+            lastReviewJpegPages = emptyList()
+            lastReviewAudioBytes = audioBytes
+            lastReviewRawText = ""
+            lastReviewFocusRoom = focusRoomNumber
+
             _aiState.update {
                 it.copy(
                     isLoading = true,
                     isTestingConnection = false,
+                    isRefiningOrAuditing = false,
                     activeProvider = startProv,
                     activeModelLabel = prefs.slotFor(startProv).effectiveModel,
                     lastUsedProvider = null,
                     lastUsedModel = "",
-                    loadingLabel = "جاري تفريغ الصوت المصري واستخراج الأوامر الطبية...",
+                    loadingLabel = if (consultFocusMode) {
+                        "جاري تجهيز صيغة طلب العرض للواتساب وترتيب استشاريي اليوم..."
+                    } else {
+                        "جاري تفريغ الصوت المصري واستخراج الأوامر الطبية..."
+                    },
                     thinkingText = "",
                     stepLog = emptyList(),
                     outputChars = 0,
@@ -871,6 +1232,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                     error = null,
                     technicalErrorLog = null,
                     extractionResult = null,
+                    chatTurns = emptyList(),
                     lastApplySummary = null
                 )
             }
@@ -885,6 +1247,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                 knownDoctors = doctors.value,
                 cachedGeminiModels = _aiState.value.availableModels,
                 preferredProviderOverride = preferredProviderOverride,
+                consultFocusMode = consultFocusMode,
                 onProgress = ::handleStreamProgress
             )
             result.fold(
@@ -899,7 +1262,8 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                             lastUsedModel = outcome.usedModel,
                             thinkingText = cur.thinkingText.ifBlank { outcome.thinkingSummary },
                             error = null,
-                            technicalErrorLog = null
+                            technicalErrorLog = null,
+                            quotaRefreshTick = cur.quotaRefreshTick + 1
                         )
                     }
                 },
@@ -908,7 +1272,8 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                         cur.copy(
                             isLoading = false,
                             error = e.message ?: "تعذر معالجة الصوت",
-                            technicalErrorLog = buildSafeDiagnosticLog(e, cur.activeProvider, cur.activeModelLabel, cur.stepLog)
+                            technicalErrorLog = buildSafeDiagnosticLog(e, cur.activeProvider, cur.activeModelLabel, cur.stepLog),
+                            quotaRefreshTick = cur.quotaRefreshTick + 1
                         )
                     }
                 }
@@ -928,10 +1293,16 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         activeAiJob = viewModelScope.launch {
             val prefs = sessionPrefs.value
             val startProv = preferredProviderOverride ?: prefs.effectiveActiveProvider
+            lastReviewJpegPages = emptyList()
+            lastReviewAudioBytes = null
+            lastReviewRawText = text
+            lastReviewFocusRoom = focusRoomNumber
+
             _aiState.update {
                 it.copy(
                     isLoading = true,
                     isTestingConnection = false,
+                    isRefiningOrAuditing = false,
                     activeProvider = startProv,
                     activeModelLabel = prefs.slotFor(startProv).effectiveModel,
                     lastUsedProvider = null,
@@ -945,6 +1316,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                     error = null,
                     technicalErrorLog = null,
                     extractionResult = null,
+                    chatTurns = emptyList(),
                     lastApplySummary = null
                 )
             }
@@ -972,7 +1344,8 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                             lastUsedModel = outcome.usedModel,
                             thinkingText = cur.thinkingText.ifBlank { outcome.thinkingSummary },
                             error = null,
-                            technicalErrorLog = null
+                            technicalErrorLog = null,
+                            quotaRefreshTick = cur.quotaRefreshTick + 1
                         )
                     }
                 },
@@ -981,7 +1354,146 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                         cur.copy(
                             isLoading = false,
                             error = e.message ?: "تعذر تحليل النص",
-                            technicalErrorLog = buildSafeDiagnosticLog(e, cur.activeProvider, cur.activeModelLabel, cur.stepLog)
+                            technicalErrorLog = buildSafeDiagnosticLog(e, cur.activeProvider, cur.activeModelLabel, cur.stepLog),
+                            quotaRefreshTick = cur.quotaRefreshTick + 1
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    /**
+     * 1-Tap 120% Adversarial Self-Audit ("راجع بدقة 120%"):
+     * Keeps the Confirmation Box visible while re-auditing original photos/audio against the current draft!
+     */
+    fun reVerifyCurrentExtraction(currentDraft: AiExtractionResult) {
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
+            val prefs = sessionPrefs.value
+            val ar = prefs.appLanguage != "en"
+            _aiState.update { cur ->
+                cur.copy(
+                    isLoading = true,
+                    isRefiningOrAuditing = true,
+                    loadingLabel = if (ar) "🔍 جاري المراجعة الذاتية بدقة 120%..." else "🔍 Running 120% Clinical Self-Audit...",
+                    error = null
+                )
+            }
+            val result = aiRouter.auditExtraction120(
+                prefs = prefs,
+                currentDraft = currentDraft,
+                originalJpegPages = lastReviewJpegPages,
+                originalAudioBytes = lastReviewAudioBytes,
+                originalRawText = lastReviewRawText,
+                activeFloor = activeFloor.value,
+                allFloors = floors.value,
+                activeCharts = activeFloorCharts.value,
+                focusRoomNumber = lastReviewFocusRoom,
+                knownDoctors = doctors.value,
+                cachedGeminiModels = _aiState.value.availableModels,
+                onProgress = ::handleStreamProgress
+            )
+            result.fold(
+                onSuccess = { outcome ->
+                    persistWorkingGeminiModelIfNeeded(outcome.usedProvider, outcome.usedModel, prefs)
+                    val auditNote = outcome.data.assistantReply?.takeIf { it.isNotBlank() }
+                        ?: outcome.data.selfAudit?.verifiedSummaryAr?.takeIf { it.isNotBlank() }
+                        ?: (if (ar) "تمت مراجعة كل الأرقام والأسماء والجرعات والتاسكات بدقة ✓" else "Completed 120% clinical audit ✓")
+                    _aiState.update { cur ->
+                        cur.copy(
+                            isLoading = false,
+                            isRefiningOrAuditing = false,
+                            extractionResult = outcome.data,
+                            chatTurns = cur.chatTurns + com.andalushospital.warddoctor.ai.AiChatTurn(isUser = false, text = "🔍 $auditNote"),
+                            lastDurationSec = outcome.durationSec,
+                            lastUsedProvider = outcome.usedProvider,
+                            lastUsedModel = outcome.usedModel,
+                            error = null,
+                            quotaRefreshTick = cur.quotaRefreshTick + 1
+                        )
+                    }
+                    showMessage(if (ar) "تمت المراجعة والتدقيق بدقة 120% ✓" else "120% Self-Audit complete ✓")
+                },
+                onFailure = { e ->
+                    _aiState.update { cur ->
+                        cur.copy(
+                            isLoading = false,
+                            isRefiningOrAuditing = false,
+                            error = e.message ?: "تعذر إتمام المراجعة",
+                            technicalErrorLog = buildSafeDiagnosticLog(e, cur.activeProvider, cur.activeModelLabel, cur.stepLog),
+                            quotaRefreshTick = cur.quotaRefreshTick + 1
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    /**
+     * Post-Read Interactive Follow-Up Chat ("محادثة تعديل مباشر مع الموديل"):
+     * Doctor chats freely to fix names, doses, handwriting, or generate WhatsApp consult messages live!
+     */
+    fun chatRefineCurrentExtraction(instruction: String, currentDraft: AiExtractionResult) {
+        val cleanMsg = instruction.trim()
+        if (cleanMsg.isBlank()) return
+        activeAiJob?.cancel()
+        activeAiJob = viewModelScope.launch {
+            val prefs = sessionPrefs.value
+            val ar = prefs.appLanguage != "en"
+            val updatedHistory = _aiState.value.chatTurns + com.andalushospital.warddoctor.ai.AiChatTurn(isUser = true, text = cleanMsg)
+            _aiState.update { cur ->
+                cur.copy(
+                    isLoading = true,
+                    isRefiningOrAuditing = true,
+                    chatTurns = updatedHistory,
+                    loadingLabel = if (ar) "💬 جاري تنفيذ تعديلك ومراجعة الورقة..." else "💬 Applying your refinement...",
+                    error = null
+                )
+            }
+            val result = aiRouter.refineExtractionWithChat(
+                prefs = prefs,
+                doctorInstruction = cleanMsg,
+                chatHistory = updatedHistory,
+                currentDraft = currentDraft,
+                originalJpegPages = lastReviewJpegPages,
+                originalAudioBytes = lastReviewAudioBytes,
+                originalRawText = lastReviewRawText,
+                activeFloor = activeFloor.value,
+                allFloors = floors.value,
+                activeCharts = activeFloorCharts.value,
+                focusRoomNumber = lastReviewFocusRoom,
+                knownDoctors = doctors.value,
+                cachedGeminiModels = _aiState.value.availableModels,
+                onProgress = ::handleStreamProgress
+            )
+            result.fold(
+                onSuccess = { outcome ->
+                    persistWorkingGeminiModelIfNeeded(outcome.usedProvider, outcome.usedModel, prefs)
+                    val reply = outcome.data.assistantReply?.takeIf { it.isNotBlank() }
+                        ?: (if (ar) "تم تحديث البيانات حسب طلبك ✓" else "Updated draft per your instruction ✓")
+                    _aiState.update { cur ->
+                        cur.copy(
+                            isLoading = false,
+                            isRefiningOrAuditing = false,
+                            extractionResult = outcome.data,
+                            chatTurns = cur.chatTurns + com.andalushospital.warddoctor.ai.AiChatTurn(isUser = false, text = reply),
+                            lastDurationSec = outcome.durationSec,
+                            lastUsedProvider = outcome.usedProvider,
+                            lastUsedModel = outcome.usedModel,
+                            error = null,
+                            quotaRefreshTick = cur.quotaRefreshTick + 1
+                        )
+                    }
+                },
+                onFailure = { e ->
+                    _aiState.update { cur ->
+                        cur.copy(
+                            isLoading = false,
+                            isRefiningOrAuditing = false,
+                            error = e.message ?: "تعذر تنفيذ التعديل",
+                            technicalErrorLog = buildSafeDiagnosticLog(e, cur.activeProvider, cur.activeModelLabel, cur.stepLog),
+                            quotaRefreshTick = cur.quotaRefreshTick + 1
                         )
                     }
                 }
@@ -993,7 +1505,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val sourceLabel = when (sourceMode) {
                 "PAPER_SCAN" -> "AI Paper Scan"
-                "VOICE_DICTATION" -> "AI Voice"
+                "VOICE_DICTATION", "VOICE_CONSULT" -> "AI Voice"
                 else -> "AI Import"
             }
             val summary = aiApplier.applyVerifiedUpdates(
@@ -1002,9 +1514,14 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                 allFloors = floors.value,
                 sourceLabel = sourceLabel
             )
+            lastReviewJpegPages = emptyList()
+            lastReviewAudioBytes = null
+            lastReviewRawText = ""
             _aiState.update {
                 it.copy(
                     extractionResult = null,
+                    chatTurns = emptyList(),
+                    isRefiningOrAuditing = false,
                     lastApplySummary = summary,
                     error = null,
                     technicalErrorLog = null
@@ -1056,7 +1573,8 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                             polishedSbar = outcome.data,
                             lastDurationSec = outcome.durationSec,
                             lastUsedProvider = outcome.usedProvider,
-                            lastUsedModel = outcome.usedModel
+                            lastUsedModel = outcome.usedModel,
+                            quotaRefreshTick = cur.quotaRefreshTick + 1
                         )
                     }
                 },
@@ -1065,7 +1583,8 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                         cur.copy(
                             isLoading = false,
                             error = e.message,
-                            technicalErrorLog = buildSafeDiagnosticLog(e, cur.activeProvider, cur.activeModelLabel, cur.stepLog)
+                            technicalErrorLog = buildSafeDiagnosticLog(e, cur.activeProvider, cur.activeModelLabel, cur.stepLog),
+                            quotaRefreshTick = cur.quotaRefreshTick + 1
                         )
                     }
                 }
@@ -1074,9 +1593,14 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearAiReview() {
+        lastReviewJpegPages = emptyList()
+        lastReviewAudioBytes = null
+        lastReviewRawText = ""
         _aiState.update {
             it.copy(
                 extractionResult = null,
+                chatTurns = emptyList(),
+                isRefiningOrAuditing = false,
                 residentScheduleResult = null,
                 error = null,
                 technicalErrorLog = null
@@ -1105,7 +1629,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         activeAiJob = viewModelScope.launch {
             val prefs = sessionPrefs.value
             val label = if (defaultRole == com.andalushospital.warddoctor.data.model.DoctorRole.CONSULTANT) {
-                "جاري قراءة جدول الاستشاريين..."
+                "جاري قراءة جدول الاستشاريين (صورة / PDF)..."
             } else {
                 "جاري قراءة جدول النواب النبطشيين..."
             }
@@ -1117,7 +1641,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                     activeModelLabel = prefs.activeSlot.effectiveModel,
                     loadingLabel = label,
                     thinkingText = "",
-                    stepLog = listOf("📋 تحضير ${uris.size} صورة للجدول"),
+                    stepLog = listOf("📋 تحضير ${uris.size} ملف/صورة من الجدول..."),
                     outputChars = 0,
                     error = null,
                     technicalErrorLog = null,
@@ -1125,11 +1649,14 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             val jpegList = withContext(Dispatchers.IO) {
-                uris.mapNotNull { ImagePrepHelper.uriToHighClarityJpeg(getApplication(), it) }
+                uris.flatMap { ImagePrepHelper.uriToJpegPages(getApplication(), it, maxEdgePx = 1600) }
             }
             if (jpegList.isEmpty()) {
-                _aiState.update { it.copy(isLoading = false, error = "تعذر قراءة صورة الجدول.") }
+                _aiState.update { it.copy(isLoading = false, error = "تعذر قراءة ملف أو صورة الجدول.") }
                 return@launch
+            }
+            _aiState.update { cur ->
+                cur.copy(stepLog = cur.stepLog + "📄 تم تجهيز ${jpegList.size} صفحة عالية الدقة للتحليل")
             }
             val result = aiRouter.scanDoctorsSchedule(
                 prefs = prefs,
@@ -1149,7 +1676,8 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                             lastUsedProvider = outcome.usedProvider,
                             lastUsedModel = outcome.usedModel,
                             error = null,
-                            technicalErrorLog = null
+                            technicalErrorLog = null,
+                            quotaRefreshTick = cur.quotaRefreshTick + 1
                         )
                     }
                 },
@@ -1158,7 +1686,8 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                         cur.copy(
                             isLoading = false,
                             error = e.message ?: "تعذر قراءة الجدول",
-                            technicalErrorLog = buildSafeDiagnosticLog(e, cur.activeProvider, cur.activeModelLabel, cur.stepLog)
+                            technicalErrorLog = buildSafeDiagnosticLog(e, cur.activeProvider, cur.activeModelLabel, cur.stepLog),
+                            quotaRefreshTick = cur.quotaRefreshTick + 1
                         )
                     }
                 }
@@ -1172,6 +1701,36 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         replaceExistingToday: Boolean
     ) {
         viewModelScope.launch {
+            val prefs = sessionPrefs.value
+            val ar = prefs.appLanguage != "en"
+            val scanMeta = _aiState.value.residentScheduleResult
+            val isMonthlyConsultantSchedule = targetRole == com.andalushospital.warddoctor.data.model.DoctorRole.CONSULTANT &&
+                (scanned.any { it.hasScheduleRule } || scanMeta?.isRecurringMonthlyOrWeekly == true)
+
+            if (isMonthlyConsultantSchedule) {
+                val periodLabel = scanMeta?.schedulePeriodLabel?.ifBlank { scanMeta.shiftDateDetected }.orEmpty()
+                val existing = com.andalushospital.warddoctor.domain.ConsultantScheduleEngine.loadSchedule(getApplication())
+                val merged = com.andalushospital.warddoctor.domain.ConsultantScheduleEngine.mergeSchedules(
+                    existing = existing,
+                    incomingEntries = scanned,
+                    periodLabel = periodLabel,
+                    replaceMatchingSpecialtiesOnly = true
+                )
+                com.andalushospital.warddoctor.domain.ConsultantScheduleEngine.saveSchedule(getApplication(), merged)
+                _savedConsultantSchedule.value = merged
+                val activatedCount = com.andalushospital.warddoctor.domain.ConsultantScheduleEngine.syncTodaysConsultantsToRepository(
+                    context = getApplication(),
+                    repository = repository,
+                    ar = ar
+                )
+                _aiState.update { it.copy(residentScheduleResult = null, error = null) }
+                showMessage(
+                    if (ar) "تم حفظ جدول الاستشاريين الشهري (${merged.distinctSpecialtiesCount} تخصص) وتفعيل $activatedCount استشاري لليوم تلقائياً ✓"
+                    else "Saved Monthly Consultant Schedule (${merged.distinctSpecialtiesCount} specialties) & activated $activatedCount on-call today ✓"
+                )
+                return@launch
+            }
+
             val entities = scanned.filter { it.name.isNotBlank() }.map { r ->
                 val spec = com.andalushospital.warddoctor.data.model.Specialty.fromFlexible(r.specialty)
                 val customSpec = if (spec == com.andalushospital.warddoctor.data.model.Specialty.OTHER && r.specialty.isNotBlank()) r.specialty.trim() else ""
@@ -1191,8 +1750,39 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
             }
             repository.applyOnDutyDoctors(entities, targetRole, replaceExistingToday)
             _aiState.value = _aiState.value.copy(residentScheduleResult = null, error = null)
-            val roleWord = if (targetRole == com.andalushospital.warddoctor.data.model.DoctorRole.CONSULTANT) "Consultants" else "Residents"
-            showMessage("Updated today's On-Call $roleWord (${entities.size} added)")
+            val roleWord = if (targetRole == com.andalushospital.warddoctor.data.model.DoctorRole.CONSULTANT) {
+                if (ar) "الاستشاريين" else "Consultants"
+            } else {
+                if (ar) "النواب" else "Residents"
+            }
+            showMessage(
+                if (ar) "تم تحديث جدول $roleWord اليوم (${entities.size} طبيب) ✓"
+                else "Updated today's On-Call $roleWord (${entities.size} added) ✓"
+            )
+        }
+    }
+
+    fun syncTodaysConsultantsNow() {
+        viewModelScope.launch {
+            val ar = sessionPrefs.value.appLanguage != "en"
+            val count = com.andalushospital.warddoctor.domain.ConsultantScheduleEngine.syncTodaysConsultantsToRepository(
+                context = getApplication(),
+                repository = repository,
+                ar = ar
+            )
+            showMessage(
+                if (ar) "تم تحديث استشاريي اليوم من الجدول الشهري ($count استشاري) ✓"
+                else "Synced today's consultants from monthly schedule ($count active) ✓"
+            )
+        }
+    }
+
+    fun clearMonthlyConsultantSchedule() {
+        viewModelScope.launch {
+            com.andalushospital.warddoctor.domain.ConsultantScheduleEngine.clearSchedule(getApplication())
+            _savedConsultantSchedule.value = com.andalushospital.warddoctor.domain.SavedConsultantSchedule()
+            val ar = sessionPrefs.value.appLanguage != "en"
+            showMessage(if (ar) "تم مسح جدول الاستشاريين الشهري المحفوظ" else "Cleared stored monthly consultant schedule")
         }
     }
 }

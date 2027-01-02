@@ -184,6 +184,9 @@ object L10n {
         return raw
     }
 
+    /** Shorthand alias for [tr] used by Select Menus, Sliders & Dialogs. */
+    fun t(s: String): String = tr(s)
+
     /** Translates a UI string; also handles "A • B • C" composites cleanly. Unknown clinical text stays intact. */
     fun tr(s: String): String {
         if (!isArabic || s.isEmpty()) return s
