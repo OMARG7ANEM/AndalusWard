@@ -100,9 +100,27 @@ class AndalusWardUiJourneyTest {
         composeRule.waitForIdle()
 
         // ==================== PART A: ARABIC RTL (DEFAULT) JOURNEY ====================
-        // 1. Arabic Floor Board (Doctor name visible in full!)
+        // 1. Arabic Ward Sheet (Paper-style home: Doctor name visible in full, no duplicate Dr.!)
         assertTrue(composeRule.onAllNodesWithText("الدور الخامس").fetchSemanticsNodes().isNotEmpty())
-        assertTrue(composeRule.onAllNodesWithText("Dr. Khaled Nasser", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("Khaled Nasser", substring = true).fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_00_ward_sheet_dark")
+
+        // 1b. Quick Compact Index toggle on Ward Sheet
+        composeRule.onNodeWithContentDescription("Quick Index").performClick()
+        composeRule.waitForIdle()
+        captureScreen("ar_00b_ward_sheet_compact_dark")
+        composeRule.onNodeWithContentDescription("Quick Index").performClick()
+        composeRule.waitForIdle()
+
+        // 1c. 1-Tap Doctor Report Sheet ("تبليغ الدكتور")
+        composeRule.onAllNodesWithText("تبليغ")[0].performClick()
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("واتساب / مشاركة").fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_00c_doctor_report_sheet_dark")
+        composeRule.onNodeWithContentDescription("Close").performClick()
+        composeRule.waitForIdle()
+
+        openSheetMenuItem("كروت الحالات التفصيلية")
         captureScreen("ar_01_floor_board_dark")
 
         // 2. Room Grid Map (Doctor name visible on tiles!)
@@ -169,8 +187,9 @@ class AndalusWardUiJourneyTest {
         composeRule.waitForIdle()
 
         // 5. Ward Radar / To-Do (Arabic — Tasks + Paper Checkboxes!)
-        composeRule.onNode(navTabMatcher("المهام")).performClick()
+        composeRule.onNode(navTabMatcher("الدور")).performClick()
         composeRule.waitForIdle()
+        openSheetMenuItem("رادار كل المهام")
         assertTrue(composeRule.onAllNodesWithText("رادار الدور").fetchSemanticsNodes().isNotEmpty())
         captureScreen("ar_09_ward_radar_dark")
         composeRule.onNode(hasText("الورق (", substring = true)).performClick()
@@ -280,6 +299,43 @@ class AndalusWardUiJourneyTest {
         assertTrue(composeRule.onAllNodesWithText("بوكس التأكيد قبل الحفظ", substring = true).fetchSemanticsNodes().isNotEmpty())
         captureScreen("ar_12c_ai_confirm_box_dark")
 
+        // Preview Existing-Room Diff Comparison Box (Room 501 already exists -> Before vs After!)
+        vm.previewAiThinkingStateForTest(
+            com.andalushospital.warddoctor.ui.AiUiState(
+                isLoading = false,
+                activeProvider = com.andalushospital.warddoctor.ai.AiProvider.GEMINI,
+                lastUsedProvider = com.andalushospital.warddoctor.ai.AiProvider.GEMINI,
+                lastUsedModel = "gemini-4-helium",
+                lastDurationSec = 3.2,
+                extractionResult = com.andalushospital.warddoctor.ai.AiExtractionResult(
+                    sourceMode = "PAPER_SCAN",
+                    transcriptOrOcrSummary = "تحديث غرفة 501 — ضغط تحسن 138/84 وأكسجين 96%",
+                    roomUpdates = listOf(
+                        com.andalushospital.warddoctor.ai.AiRoomUpdate(
+                            roomNumber = 501,
+                            patientName = "أحمد محمود عبد الرحمن",
+                            attendingDoctor = "Dr. Khaled Nasser",
+                            diagnosis = "Post-ICU NSTEMI — Improving Congestion",
+                            isNpo = true,
+                            vitals = com.andalushospital.warddoctor.ai.AiVitalDraft(
+                                bpSystolic = 138,
+                                bpDiastolic = 84,
+                                heartRate = 86,
+                                spo2 = 96,
+                                recordedTime = "22:00"
+                            ),
+                            tasks = listOf(
+                                com.andalushospital.warddoctor.ai.AiTaskDraft(title = "متابعة الأكسجين بعد تقليل الأكسجين لـ 2L")
+                            )
+                        )
+                    )
+                )
+            )
+        )
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithText("مقارنة التعديلات مع المسجّل حالياً", substring = true).fetchSemanticsNodes().isNotEmpty())
+        captureScreen("ar_12d_ai_confirm_diff_dark")
+
         vm.previewAiThinkingStateForTest(com.andalushospital.warddoctor.ui.AiUiState())
         composeRule.waitForIdle()
 
@@ -336,8 +392,9 @@ class AndalusWardUiJourneyTest {
         }
         composeRule.waitForIdle()
         assertTrue(composeRule.onAllNodesWithText("AI Voice / Scan").fetchSemanticsNodes().isNotEmpty())
+        captureScreen("en_00_ward_sheet_light")
+        openSheetMenuItem("Detailed case cards")
         captureScreen("en_01_floor_board_light")
-
         // Verify Room 505 OB/GYN Chart in English 4-tab layout (ZERO clipping!)
         composeRule.onNodeWithContentDescription("Switch List / Room Map").performClick()
         composeRule.waitForIdle()
@@ -351,5 +408,12 @@ class AndalusWardUiJourneyTest {
         assertTrue(composeRule.onAllNodesWithText("OB / GYN", substring = true).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeRule.onAllNodesWithText("Rh NEGATIVE", substring = true).fetchSemanticsNodes().isNotEmpty())
         captureScreen("en_02_obgyn_chart_light")
+    }
+
+    private fun openSheetMenuItem(label: String) {
+        composeRule.onNodeWithContentDescription("More").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(label).performClick()
+        composeRule.waitForIdle()
     }
 }

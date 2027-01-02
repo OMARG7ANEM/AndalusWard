@@ -9,12 +9,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.LocalHospital
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -54,10 +51,12 @@ import com.andalushospital.warddoctor.ui.screens.OnCallResidentsSheet
 import com.andalushospital.warddoctor.ui.screens.PatientChartScreen
 import com.andalushospital.warddoctor.ui.screens.SettingsAndCustomizationScreen
 import com.andalushospital.warddoctor.ui.screens.TasksAndRadarScreen
+import com.andalushospital.warddoctor.ui.screens.WardSheetScreen
 import com.andalushospital.warddoctor.ui.screens.VitalsRoundScreen
 import com.andalushospital.warddoctor.ui.theme.AndalusWardTheme
 
 private object Routes {
+    const val SHEET = "sheet"
     const val FLOOR = "floor"
     const val VITALS = "vitals"
     const val TODO = "todo"
@@ -127,11 +126,6 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     val snackbarMsg by viewModel.snackbarMessage.collectAsState()
 
-    val activeFloor by viewModel.activeFloor.collectAsState()
-    val statsMap by viewModel.floorStatsMap.collectAsState()
-    val activeStats = statsMap[activeFloor.floorNumber]
-    val radarBadgeCount = (activeStats?.openTasksCount ?: 0) + (activeStats?.unchartedPaperCount ?: 0)
-
     var showOnCallTeamSheet by remember { mutableStateOf(false) }
     var showCalculatorsSheet by remember { mutableStateOf(false) }
 
@@ -142,7 +136,7 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
         }
     }
 
-    val topLevelRoutes = remember { setOf(Routes.FLOOR, Routes.VITALS, Routes.TODO, Routes.HANDOVER) }
+    val topLevelRoutes = remember { setOf(Routes.SHEET, Routes.FLOOR, Routes.VITALS, Routes.TODO, Routes.HANDOVER) }
     val showBottomBar = currentRoute in topLevelRoutes
 
     val navItemColors = NavigationBarItemDefaults.colors(
@@ -171,12 +165,11 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
                         modifier = Modifier.clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                     ) {
                         NavigationBarItem(
-                            selected = currentRoute == Routes.FLOOR,
+                            selected = currentRoute == Routes.SHEET || currentRoute == Routes.FLOOR || currentRoute == Routes.TODO,
                             onClick = {
-                                navController.navigate(Routes.FLOOR) {
-                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                navController.navigate(Routes.SHEET) {
+                                    popUpTo(Routes.SHEET) { inclusive = false }
                                     launchSingleTop = true
-                                    restoreState = true
                                 }
                             },
                             colors = navItemColors,
@@ -184,7 +177,7 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
                             label = {
                                 Text(
                                     "Floor",
-                                    fontWeight = if (currentRoute == Routes.FLOOR) FontWeight.Bold else FontWeight.Medium
+                                    fontWeight = if (currentRoute == Routes.SHEET || currentRoute == Routes.FLOOR || currentRoute == Routes.TODO) FontWeight.Bold else FontWeight.Medium
                                 )
                             }
                         )
@@ -203,37 +196,6 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
                                 Text(
                                     "Vitals",
                                     fontWeight = if (currentRoute == Routes.VITALS) FontWeight.Bold else FontWeight.Medium
-                                )
-                            }
-                        )
-                        NavigationBarItem(
-                            selected = currentRoute == Routes.TODO,
-                            onClick = {
-                                navController.navigate(Routes.TODO) {
-                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
-                            colors = navItemColors,
-                            icon = {
-                                BadgedBox(
-                                    badge = {
-                                        if (radarBadgeCount > 0) {
-                                            Badge(
-                                                containerColor = MaterialTheme.colorScheme.error,
-                                                contentColor = MaterialTheme.colorScheme.onError
-                                            ) { Text(radarBadgeCount.coerceAtMost(99).toString()) }
-                                        }
-                                    }
-                                ) {
-                                    Icon(Icons.Rounded.Checklist, contentDescription = "To-Do")
-                                }
-                            },
-                            label = {
-                                Text(
-                                    "To-Do",
-                                    fontWeight = if (currentRoute == Routes.TODO) FontWeight.Bold else FontWeight.Medium
                                 )
                             }
                         )
@@ -267,12 +229,24 @@ private fun AndalusWardRoot(viewModel: WardViewModel) {
         ) {
             NavHost(
                 navController = navController,
-                startDestination = Routes.FLOOR,
+                startDestination = Routes.SHEET,
                 enterTransition = { androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(140)) },
                 exitTransition = { androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(110)) },
                 popEnterTransition = { androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(140)) },
                 popExitTransition = { androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(110)) }
             ) {
+                composable(Routes.SHEET) {
+                    WardSheetScreen(
+                        viewModel = viewModel,
+                        onOpenPatient = { id -> navController.navigate(Routes.patient(id)) },
+                        onOpenAiHub = { rm -> navController.navigate(Routes.ai(rm)) },
+                        onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                        onOpenResidentsSheet = { showOnCallTeamSheet = true },
+                        onOpenDetailedBoard = { navController.navigate(Routes.FLOOR) },
+                        onOpenTaskRadar = { navController.navigate(Routes.TODO) }
+                    )
+                }
+
                 composable(Routes.FLOOR) {
                     FloorBoardScreen(
                         viewModel = viewModel,

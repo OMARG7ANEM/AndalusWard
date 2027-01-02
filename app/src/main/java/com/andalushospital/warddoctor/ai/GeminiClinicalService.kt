@@ -1,7 +1,9 @@
 package com.andalushospital.warddoctor.ai
 
 import android.util.Base64
+import com.andalushospital.warddoctor.data.entity.DoctorEntity
 import com.andalushospital.warddoctor.data.entity.FloorConfigEntity
+import com.andalushospital.warddoctor.data.model.DoctorRole
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -48,19 +50,34 @@ class GeminiClinicalService {
         .readTimeout(45, TimeUnit.SECONDS)
         .build()
 
-    /** Fast client for listing models & connection tests: strict 9s hard cap so test never hangs. */
+    /** Fast client for listing models & Flash connection tests. */
     private val quickClient = baseClient.newBuilder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .callTimeout(9, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(14, TimeUnit.SECONDS)
         .build()
 
-    /** Streaming multimodal SSE client: 20s readTimeout per chunk so dead stalls fail fast & cascade/failover immediately! */
-    private val streamClient = baseClient.newBuilder()
+    /** Dedicated test client for Pro / Helium / Hydrogen reasoning models (they think before responding and reject thinkingBudget=0). */
+    private val proTestClient = baseClient.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .callTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(40, TimeUnit.SECONDS)
+        .callTimeout(45, TimeUnit.SECONDS)
+        .build()
+
+    /** Streaming multimodal SSE client for Flash models. */
+    private val streamClient = baseClient.newBuilder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .callTimeout(105, TimeUnit.SECONDS)
+        .build()
+
+    /** Dedicated streaming SSE client for Pro / Helium / Hydrogen / Carbon models (deep reasoning + high-res OCR). */
+    private val proStreamClient = baseClient.newBuilder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(35, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .callTimeout(210, TimeUnit.SECONDS)
         .build()
 
     private val ocrClient = streamClient
@@ -77,7 +94,18 @@ class GeminiClinicalService {
         raw.trim().trim('"', '\'').replace("\n", "").replace("\r", "")
 
     companion object {
-        /** Fast, high-availability models FIRST — avoids slow thinking models & overloaded previews. */
+        /** High-precision Pro / Helium / Hydrogen / Carbon models (preferred when user selects a high-tier model). */
+        val PREFERRED_PRO_MODELS = listOf(
+            "gemini-4-helium",
+            "gemini-4-hydrogen",
+            "gemini-pro-latest",
+            "gemini-4-carbon",
+            "gemini-2.5-pro",
+            "gemini-3.1-pro",
+            "gemini-3-pro"
+        )
+
+        /** Fast, high-availability models FIRST — avoids overloaded previews on free keys. */
         val PREFERRED_FAST_MODELS = listOf(
             "gemini-flash-lite-latest",
             "gemini-flash-latest",
@@ -87,6 +115,17 @@ class GeminiClinicalService {
             "gemini-4-helium",
             "gemini-3.8-flash"
         )
+
+        /** True for Pro / Helium / Hydrogen / Carbon reasoning models that require thinking enabled & generous timeouts. */
+        fun isHeavyReasoningModel(model: String): Boolean {
+            val l = model.trim().removePrefix("models/").lowercase()
+            return ("pro" in l && "flash" !in l) ||
+                "helium" in l ||
+                "hydrogen" in l ||
+                "carbon" in l ||
+                "ultra" in l ||
+                "thinking" in l
+        }
 
         fun pickFastFallbackModel(discoveredModels: List<String>, excludeModel: String): String? {
             val cleanExclude = excludeModel.trim().removePrefix("models/")
@@ -108,8 +147,31 @@ class GeminiClinicalService {
             val result = mutableListOf(cleanPrimary)
             val discoveredSet = discoveredModels.map { it.trim().removePrefix("models/") }.filter { it.isNotBlank() }
 
-            // 1) Prefer fast models confirmed on the user's key first
-            for (pref in PREFERRED_FAST_MODELS) {
+            // If user explicitly picked a Pro / Helium / Hydrogen model, try other high-tier models BEFORE falling back to Flash!
+            if (isHeavyReasoningModel(cleanPrimary)) {
+                for (pro in PREFERRED_PRO_MODELS) {
+                    if (result.size >= maxCandidates) break
+                    if (pro != cleanPrimary && pro !in result && (discoveredSet.isEmpty() || pro in discoveredSet)) {
+                        result.add(pro)
+                    }
+                }
+                for (m in discoveredSet) {
+                    if (result.size >= maxCandidates) break
+                    if (m !in result && isHeavyReasoningModel(m)) {
+                        result.add(m)
+                    }
+                }
+            }
+
+            // Prefer reliable Flash models (preferring full Flash over Flash-Lite when falling back from Pro/Helium/Hydrogen!)
+            val flashOrder = if (isHeavyReasoningModel(cleanPrimary)) {
+                listOf("gemini-flash-latest", "gemini-2.5-flash", "gemini-4-neon", "gemini-flash-lite-latest", "gemini-2.5-flash-lite")
+            } else {
+                PREFERRED_FAST_MODELS
+            }
+
+            // 1) Prefer models confirmed on the user's key first
+            for (pref in flashOrder) {
                 if (result.size >= maxCandidates) break
                 if (pref != cleanPrimary && pref !in result && (discoveredSet.isEmpty() || pref in discoveredSet)) {
                     result.add(pref)
@@ -123,8 +185,8 @@ class GeminiClinicalService {
                     result.add(m)
                 }
             }
-            // 3) Pad with top preferred fast aliases if discovered list was empty
-            for (pref in PREFERRED_FAST_MODELS) {
+            // 3) Pad with top preferred aliases if discovered list was empty
+            for (pref in flashOrder) {
                 if (result.size >= maxCandidates) break
                 if (pref !in result) result.add(pref)
             }
@@ -191,8 +253,15 @@ class GeminiClinicalService {
                 if (excludedTokens.any { it in id.lowercase() }) return@mapNotNull null
                 id
             }.sortedByDescending { id ->
-                val idx = PREFERRED_FAST_MODELS.indexOf(id)
-                if (idx >= 0) 1000 - idx else if ("flash" in id.lowercase()) 500 else 10
+                val proIdx = PREFERRED_PRO_MODELS.indexOf(id)
+                val fastIdx = PREFERRED_FAST_MODELS.indexOf(id)
+                when {
+                    proIdx >= 0 -> 1200 - proIdx
+                    fastIdx >= 0 -> 1000 - fastIdx
+                    isHeavyReasoningModel(id) -> 800
+                    "flash" in id.lowercase() -> 500
+                    else -> 10
+                }
             }
             Result.success(list)
         } catch (e: CancellationException) {
@@ -203,9 +272,10 @@ class GeminiClinicalService {
     }
 
     /**
-     * Tests real generation with thinking disabled (thinkingBudget = 0) and a strict 9s hard timeout
-     * so connection checks finish in 0.7–2.5s. If a model requires thinking or rejects thinkingConfig (HTTP 400),
-     * retries immediately without thinkingConfig so EVERY Gemini 2.5/3.x/4.x model works reliably!
+     * Tests real generation accurately for BOTH Fast Flash models and High-Tier Pro / Helium / Hydrogen / Carbon models:
+     * - Flash models use `thinkingBudget: 0` + 14s timeout for 0.7-2.5s verification.
+     * - Pro / Helium / Hydrogen models CANNOT disable thinking (thinkingBudget=0 returns HTTP 400!), so they use
+     *   `proTestClient` (45s cap) with `maxOutputTokens: 2048` and minimal `thinkingBudget: 128` (and fallback without thinkingConfig on 400).
      */
     suspend fun testConnection(apiKey: String, model: String): Result<String> = withContext(Dispatchers.IO) {
         val cleanKey = sanitizeApiKey(apiKey)
@@ -215,38 +285,35 @@ class GeminiClinicalService {
         try {
             val startMs = System.currentTimeMillis()
             val cleanModel = model.trim().removePrefix("models/").ifBlank { "gemini-flash-latest" }
-            val fastPayload = buildJsonObject {
+            val heavy = isHeavyReasoningModel(cleanModel)
+            val testClient = if (heavy) proTestClient else quickClient
+
+            fun makePayload(thinkingBudget: Int?): JsonObject = buildJsonObject {
                 put("contents", buildJsonArray {
                     add(buildJsonObject {
                         put("parts", buildJsonArray {
-                            add(buildJsonObject { put("text", "Reply OK") })
+                            add(buildJsonObject { put("text", "Reply with only the single word: OK") })
                         })
                     })
                 })
                 put("generationConfig", buildJsonObject {
                     put("temperature", 0.0)
-                    put("maxOutputTokens", 16)
-                    put("thinkingConfig", buildJsonObject { put("thinkingBudget", 0) })
+                    if (!heavy) {
+                        put("maxOutputTokens", 32)
+                    } else if (thinkingBudget != null) {
+                        put("maxOutputTokens", 4096)
+                    }
+                    if (thinkingBudget != null) {
+                        put("thinkingConfig", buildJsonObject { put("thinkingBudget", thinkingBudget) })
+                    }
                 })
             }
+
             try {
-                executeGeminiRequest(cleanKey, cleanModel, fastPayload, quickClient)
+                executeGeminiRequest(cleanKey, cleanModel, makePayload(if (heavy) 128 else 0), testClient)
             } catch (e: IllegalStateException) {
                 if (e.message.orEmpty().contains("(400)")) {
-                    val plainPayload = buildJsonObject {
-                        put("contents", buildJsonArray {
-                            add(buildJsonObject {
-                                put("parts", buildJsonArray {
-                                    add(buildJsonObject { put("text", "Reply OK") })
-                                })
-                            })
-                        })
-                        put("generationConfig", buildJsonObject {
-                            put("temperature", 0.0)
-                            put("maxOutputTokens", 32)
-                        })
-                    }
-                    executeGeminiRequest(cleanKey, cleanModel, plainPayload, quickClient)
+                    executeGeminiRequest(cleanKey, cleanModel, makePayload(null), testClient)
                 } else {
                     throw e
                 }
@@ -680,11 +747,13 @@ class GeminiClinicalService {
         onThinkingDelta: ((String) -> Unit)?,
         onOutputChars: ((Int) -> Unit)?
     ): Pair<String, String> {
-        var includeThinking = true
+        val heavy = isHeavyReasoningModel(model)
+        // thinkingMode: 2 = includeThoughts + budget, 1 = includeThoughts only (for Gemini 3/4 models using thinkingLevel), 0 = none
+        var thinkingMode = 2
         var includeJsonMime = expectJson
         var dnsRetried = false
 
-        for (attempt in 0..3) {
+        for (attempt in 0..4) {
             val payload = buildJsonObject {
                 put("contents", buildJsonArray {
                     add(buildJsonObject {
@@ -693,14 +762,17 @@ class GeminiClinicalService {
                     })
                 })
                 put("generationConfig", buildJsonObject {
-                    put("temperature", 0.05)
+                    put("temperature", if (expectJson) 0.0 else 0.1)
                     if (includeJsonMime) {
                         put("responseMimeType", "application/json")
                     }
-                    if (includeThinking) {
-                        put("thinkingConfig", buildJsonObject {
+                    when (thinkingMode) {
+                        2 -> put("thinkingConfig", buildJsonObject {
                             put("includeThoughts", true)
-                            put("thinkingBudget", 1024)
+                            put("thinkingBudget", if (heavy) 4096 else 2048)
+                        })
+                        1 -> put("thinkingConfig", buildJsonObject {
+                            put("includeThoughts", true)
                         })
                     }
                 })
@@ -725,12 +797,13 @@ class GeminiClinicalService {
             } catch (e: IllegalStateException) {
                 val msg = e.message.orEmpty()
                 if (msg.contains("(400)")) {
-                    // Strip thinkingConfig first on ANY HTTP 400 (covers budget/level/unsupported errors)
-                    if (includeThinking) {
-                        includeThinking = false
+                    // Stage 1 -> drop explicit thinkingBudget while keeping includeThoughts (Gemini 3/4 Pro models)
+                    // Stage 2 -> drop thinkingConfig altogether if model does not support thinking
+                    if (thinkingMode > 0) {
+                        thinkingMode--
                         continue
                     }
-                    // Then strip responseMimeType if still 400
+                    // Stage 3 -> drop responseMimeType if still 400
                     if (includeJsonMime) {
                         includeJsonMime = false
                         continue
@@ -803,7 +876,8 @@ class GeminiClinicalService {
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
 
-        val call = streamClient.newCall(request)
+        val httpClient = if (isHeavyReasoningModel(cleanModel)) proStreamClient else streamClient
+        val call = httpClient.newCall(request)
         val thoughtBuf = StringBuilder()
         val outputBuf = StringBuilder()
 
@@ -1084,7 +1158,8 @@ class GeminiClinicalService {
         activeFloor: FloorConfigEntity,
         allFloors: List<FloorConfigEntity>,
         activeCharts: List<com.andalushospital.warddoctor.data.model.PatientFullChart>,
-        focusRoomNumber: Int?
+        focusRoomNumber: Int?,
+        knownDoctors: List<DoctorEntity> = emptyList()
     ): String {
         val rosterText = if (activeCharts.isEmpty()) {
             "No patients currently recorded on ${activeFloor.title}."
@@ -1097,10 +1172,35 @@ class GeminiClinicalService {
                 buildString {
                     append("- Room ${p.roomNumber}: ${p.fullName} | ${p.age}${p.gender.shortLabel} | ${c.displaySpecialty}")
                     if (p.isPostIcu) append(" [POST-ICU]")
-                    append(" | Dr: ${p.attendingDoctorName} | Dx: ${p.primaryDiagnosis}")
+                    append(" | Attending: ${p.attendingDoctorName}")
+                    if (p.residentName.isNotBlank()) append(" | Resident: ${p.residentName}")
+                    append(" | Dx: ${p.primaryDiagnosis}")
                     if (meds.isNotBlank()) append(" | Active Meds: [$meds]")
                     if (pending.isNotBlank()) append(" | Pending Orders: [$pending]")
                     if (openT.isNotBlank()) append(" | Open Tasks: [$openT]")
+                }
+            }
+        }
+
+        val knownConsultants = knownDoctors
+            .filter { it.role == DoctorRole.CONSULTANT }
+            .distinctBy { it.name.trim().lowercase() }
+            .take(40)
+        val knownResidents = knownDoctors
+            .filter { it.role == DoctorRole.RESIDENT }
+            .distinctBy { it.name.trim().lowercase() }
+            .take(40)
+        val doctorsDirectorySection = buildString {
+            if (knownConsultants.isNotEmpty() || knownResidents.isNotEmpty()) {
+                appendLine()
+                appendLine("HOSPITAL DOCTORS DIRECTORY (USE THIS TO AVOID SWAPPING CONSULTANT vs RESIDENT & SPELL NAMES EXACTLY):")
+                if (knownConsultants.isNotEmpty()) {
+                    appendLine("- KNOWN CONSULTANTS / ATTENDING DOCTORS (الاستشاريين — go ONLY in `attendingDoctor`):")
+                    appendLine("  " + knownConsultants.joinToString(" | ") { "${it.name} (${it.specialty.label})" })
+                }
+                if (knownResidents.isNotEmpty()) {
+                    appendLine("- KNOWN RESIDENTS (النواب — go ONLY in `residentDoctor`, NEVER in `attendingDoctor`!):")
+                    appendLine("  " + knownResidents.joinToString(" | ") { "${it.name} (${it.specialty.label})" })
                 }
             }
         }
@@ -1109,22 +1209,23 @@ class GeminiClinicalService {
         val focusNote = if (focusRoomNumber != null) {
             "IMPORTANT: The doctor initiated this specifically for Room $focusRoomNumber. Unless the input explicitly switches to another room, assign entries to Room $focusRoomNumber."
         } else {
-            "The input may reference ONE or MULTIPLE rooms on ${activeFloor.title} (rooms ${activeFloor.roomRangeLabel}). Match each item carefully by spoken/written room number (e.g., 504, 'خمسة زيرو أربعة', 'أوضة 4' -> ${activeFloor.roomBase + 4}) OR by patient name from the active roster."
+            "The input may reference ONE or MULTIPLE rooms on ${activeFloor.title} (rooms ${activeFloor.roomRangeLabel}, or another floor if clearly written on the sheet such as 1001-1016). Match each item carefully by spoken/written room number (e.g., 504, 'خمسة زيرو أربعة', 'أوضة 4' -> ${activeFloor.roomBase + 4}) OR by patient name from the active roster."
         }
 
         val modeDirective = when (mode) {
             "PAPER_SCAN" -> """
-                TASK: Carefully examine the attached handwritten/printed Egyptian hospital paper form photo(s) from Al-Andalus Hospital (مستشفى الأندلس) or any similar ward. Photos may be rotated/sideways, stamped, or shadowed — read every orientation carefully.
+                TASK: Carefully examine the attached handwritten/printed Egyptian hospital paper form photo from Al-Andalus Hospital (مستشفى الأندلس) or any similar ward. Photos may be rotated/sideways, stamped, or shadowed — read every orientation carefully.
 
                 AL-ANDALUS HOSPITAL FORM RECOGNITION & MAPPING (detect the form type automatically):
                 1. **تسليم وتسلم الأطباء (Doctors SBAR Handover Sheet)** — often landscape:
-                   - Header has `اسم المريض`, `رقم الملف الطبي` (MRN), `القسم المعالج`, circled Age (e.g. `38Y`), circled Room (e.g. `615`), Attending (`أ.د/...`), and margin status tags (`NPO`, `U.C` = Urinary Catheter/Foley, `Ryle` = NG tube, `Colostomy`, `S.D`/`ND` -> put catheters/drains in `linesDrainsNote`, set `isNpo: true` if `NPO`).
+                   - Header has `اسم المريض`, `رقم الملف الطبي` (MRN), `القسم المعالج`, circled Age (e.g. `38Y`), circled Room (e.g. `615`), Attending (`أ.د/...` / `الطبيب المعالج` / `الاستشاري`), and margin status tags (`NPO`, `U.C` = Urinary Catheter/Foley, `Ryle` = NG tube, `Colostomy`, `S.D`/`ND` -> put catheters/drains in `linesDrainsNote`, set `isNpo: true` if `NPO`).
+                   - CRITICAL ON HANDOVER SHEETS: The signatures/names labeled `الطبيب المسلم` (handing-over doctor), `الطبيب المستلم` (receiving doctor), or `النائب` / `الطبيب المقيم` are NOT the patient's Consultant (`attendingDoctor`)! Put the case's Consultant (`أ.د/...` / `الطبيب المعالج`) in `attendingDoctor` and the specialty Resident (`النائب`) in `residentDoctor`!
                    - Sections: `I-Identification` -> `diagnosis`; `S-Situation` -> timeline `events` + blood/nebulizers/status changes; `B-Background` (`M:` Medical e.g. `BA +ve`, `S:` Surgical) -> `comorbidities`/`historyNote`; `A-Assessment` -> `examNote`; `R-Recommendation` (`م.ع` = مطلوب عمل, `ع.م` = عمل) -> `orders` & `tasks`!
                 2. **تعليمات الطبيب / Doctor's Order Sheet** — 3 columns (`التاريخ/Date` | `تعليمات الطبيب / Doctor's Order` | `الفحوصات`):
                    - Center column drugs -> `medications`: convert Egyptian Arabic dosing (`٢ بخة صباحاً و٢ بخة مساءً` -> BD, `مرة يومياً مساءً` -> OD, `كل ١٢ ساعة بعد الأكل` -> q12h, `×2` -> BD, `مرة واحدة` -> `ONCE_SHEET`).
                    - Left `الفحوصات` column (e.g. `م.ع رسم قلب، إنزيمات قلب كل ٦ ساعات`, `سونار بطن وحوض`) -> `orders` (`LAB` or `RADIOLOGY`).
                 3. **Radiology Order** — printed multi-column checklist (`Ultra Sound`, `Doppler`, `Breast Images`, `CT Scan`, `CT Angio`, `Bone Mineral Density`, `Fluoroscopy`, `MRI`, `Digital X-ray`, `ISOTOP SCane`) + bottom `Other:` handwritten box (`EchoCardiography`, `X-Ray`, `CT Brain/Chest`, `PAUS` = Pelvi-Abdominal US, `Echo`) -> extract ALL ticked checkboxes AND handwritten `Other:` studies as `RADIOLOGY` orders, plus top header patient/MRN/attending doctor.
-                4. **ADMISSION SHEET** — top grid (`DATE`, `TIME`, `NAME OF PATIENT`, `AGE`, `SEX`, `MEDICAL RECORD NO.`, `CONSULTANT`, `RESIDENT ON ADM.`, `VITAL SIGNS: TEMP, PULSE, B/P, RESP, SpO2`) + `CHIEF COMPLAINT/S`, `PRESENT HISTORY`, `Past History (Diseases/Operations/Drug)`, `PHYSICAL FINDINGS`, `MEDICATIONS: R/` (note doctors write `BA: +ve/-ve` = Bronchial Asthma, `DA:` = Drug Allergy, `BL.T:` = Blood Transfusion), `DIAGNOSIS / PROBLEMS`, `INVEST. ORDERED`.
+                4. **ADMISSION SHEET** — top grid (`DATE`, `TIME`, `NAME OF PATIENT`, `AGE`, `SEX`, `MEDICAL RECORD NO.`, `CONSULTANT` -> `attendingDoctor`, `RESIDENT ON ADM.` -> `residentDoctor`, `VITAL SIGNS: TEMP, PULSE, B/P, RESP, SpO2`) + `CHIEF COMPLAINT/S`, `PRESENT HISTORY`, `Past History (Diseases/Operations/Drug)`, `PHYSICAL FINDINGS`, `MEDICATIONS: R/` (note doctors write `BA: +ve/-ve` = Bronchial Asthma, `DA:` = Drug Allergy, `BL.T:` = Blood Transfusion), `DIAGNOSIS / PROBLEMS`, `INVEST. ORDERED`.
                 5. **MEDICAL SHEET (Only once / Pre-Medication / As needed — علاج مرة واحدة فقط / عند اللزوم)**:
                    - ALL drugs on this sheet MUST use `sheetType: "ONCE_SHEET"` (recognize Arabic drug spellings: `إبيفيناك`=Epifenac, `كليكسان`=Clexane, `سيفوتاكس`=Cefotaxime, `برفالجان`=Perfalgan, `نالوفين`=Nalbuphine, `لازيكس`=Lasix, `كونترولوك`=Controloc, `كولشيسين`=Colchicine).
                 6. **طلب نقل دم / REQUEST FOR BLOOD TRANSFUSION**:
@@ -1134,9 +1235,17 @@ class GeminiClinicalService {
                    - Extract Serial No., Patient Name, Age, Room Number, Attending Doctor, Diagnosis, and prescribed narcotic with quantity (e.g. `أمبول نالوفين واحد فقط لا غير` -> `Nalbuphine 1 ampoule`, Morphine, Pethidine) into `ONCE_SHEET` with `indication: "Controlled / Narcotic Ticket"`.
                 9. **تقرير طبي (Medical / Discharge Report)**:
                    - Extract Patient Name, Age, MRN, Department, Final Diagnosis, treatment course into `diagnosis`/`historyNote`; if it states discharge (`خروج تحسن بأمر الاستشاري`), set `careStatus: "DISCHARGE_PLANNED"`.
+                10. **Personal Ward Doctor Paper Sheet (ورقة الدور الشخصية)**:
+                   - Often divided into boxes by circled room numbers (`1009`, `1005`, `1004`, `1006`, `1011`...), circled department (`باطنة`, `جراحة`, `عمليات`), Patient Name, Consultant (`أ.د/...`), checkbox bullets (`☐` -> `tasks`), starred diagnosis/vitals (`★ الأكسجين 93%`, `ضغطها عالي`), and lines (`مركبة: Jugular, U.C, CVC, Ryle, Venturi 24%, Nasal 2L`, `NPO`).
 
-                HANDWRITING & EGYPTIAN SHORTHAND RULES:
-                - Convert ALL Eastern Arabic numerals (`٠١٢٣٤٥٦٧٨٩`) into standard Western digits (`0-9`) for room numbers, ages, vitals, and doses (e.g. `٧١٥` -> `715`, `٧٤ عام` -> `74`, `١٢/١٨` -> `12/18`).
+                HANDWRITING, ARABIC NAMES & DIGIT PRECISION RULES (CRITICAL):
+                - **NEVER GUESS OR ALTER ARABIC NAMES**: Read every Arabic patient name and doctor name LETTER-BY-LETTER exactly in Arabic script as written (e.g., `سناء محمد عباس`, `شاهد شاكر إبراهيم`, `أنهار محمود موسى`, `أ.د/ هاني الصادق`, `أ.د/ وحيد شومان`). Do NOT anglicize Arabic names, and do NOT substitute a different common name! If any letter is smudged/ambiguous, set `confidence: "LOW_VERIFY"` and add a warning note.
+                - **DOUBLE-CHECK EVERY SINGLE DIGIT**: Carefully distinguish Eastern Arabic numerals (`٠=0, ١=1, ٢=2, ٣=3, ٤=4, ٥=5, ٦=6, ٧=7, ٨=8, ٩=9`) — especially `٠` vs `٥`, `٢` vs `٣`, `٦` vs `٩`, `٧` vs `٨`. Convert all digits to standard Western `0-9` for room numbers, ages, MRN, vitals, and doses. Always put the exact raw room string read from the sheet in `roomNumberRaw`.
+                - **STRICT ROLE SEPARATION — CONSULTANT vs RESIDENT vs CONSULT DOCTOR**:
+                  * `attendingDoctor` = ONLY the **Consultant / Attending Physician** (`أ.د/...`, `استشاري`, `الطبيب المعالج`, `CONSULTANT`, `حالة د/...`, `تبع د/...`).
+                  * `residentDoctor` = ONLY the **Resident / Registrar** (`النائب`, `نائب...`, `الطبيب المقيم`, `التوقيع باسم النائب`, `RESIDENT ON ADM.`). NEVER put a Resident in `attendingDoctor`, and NEVER put an `أ.د/` Consultant in `residentDoctor`!
+                  * **Consult Doctors** (`عرض دكتور...`, `دكتور الألم هيمر عليها أ.د/...`, `مرور دكتور العلاج الطبيعي`) go into `orders` (`category: "CONSULT"`) or `tasks` — NEVER overwrite `attendingDoctor` with a consult doctor!
+                  * **Handover Ward Doctors** (`الطبيب المسلم` / `الطبيب المستلم`) are shift doctors — NEVER put them in `attendingDoctor`!
                 - Understand Egyptian hospital shorthand: `م.ع` = مطلوب عمل (required order/task), `ع.م` = عمل (perform order), `أ.د/` = Prof/Consultant, `د/ النائب` = Resident, `PAUS` = Pelvi-Abdominal US, `U.C` = Foley catheter, `Ryle` = NG tube, `BA` = Bronchial Asthma, `DA` = Drug Allergy, `BL.T` = Blood Transfusion, `C/O`, `O/E`, `GCS`, `DCL`, `NPO`, `UOP`, `PRBCs`, `FFP`, `DJ stent`, and common Egyptian brand/generic drugs (Perfalgan, Controloc, Clexane, Lasix, Unasyn, Ketolac, Zofran, Augmentin, Ceftriaxone, Cefotaxime, Farcolin, Atrovent, Pulmicort/Pilocort, Breztri, Telfast, Solu-Medrol, Dexamethasone, Actrapid, Lantus, Plavix, Meropenem, Nalbuphine, Colchicine, Erastapex).
                 - Identify the detected form name at the top of `transcriptOrOcrSummary` followed by a complete line-by-line transcription.
             """.trimIndent()
@@ -1147,10 +1256,12 @@ class GeminiClinicalService {
                 - Put an accurate verbatim bilingual transcript in `transcriptOrOcrSummary`.
                 - Convert spoken Arabic numbers into exact numeric values (e.g. "مية وعشرين على تمانين" -> bpSystolic: 120, bpDiastolic: 80; "غرفة خمسة زيرو أربعة" -> roomNumber: 504; "أوضة أربعة" on Floor 5 -> 504).
                 - Resolve patient names spoken in Arabic (even partial names like "عم أحمد" or "مدام فاطمة") against the Active Floor Roster below.
+                - Strictly separate Consultant/Attending (`أ.د/...`, `استشاري`, `الحالة تبع د/...`) -> `attendingDoctor` vs Resident (`النائب د/...`) -> `residentDoctor`.
             """.trimIndent()
             else -> """
                 TASK: Parse the clinical handover / shift note text (Arabic, English, or mixed) into exact structured room updates.
                 Put a brief summary of parsed input in `transcriptOrOcrSummary`.
+                Strictly separate Consultant/Attending (`أ.د/...`, `استشاري`, `الطبيب المعالج`) -> `attendingDoctor` vs Resident (`النائب`, `الطبيب المقيم`) -> `residentDoctor`, and keep Arabic names verbatim in Arabic script.
             """.trimIndent()
         }
 
@@ -1159,10 +1270,10 @@ class GeminiClinicalService {
             $modeDirective
 
             PATIENT SAFETY IS LIFE-OR-DEATH ("حياة بني آدمين"):
-            1. NEVER guess, hallucinate, or invent a medication name, dose, unit, route, frequency, vital sign, or room number.
-            2. If ANY handwriting, spoken word, drug dose, frequency, or room number is smudged, ambiguous, cut off, or even slightly uncertain:
+            1. NEVER guess, hallucinate, or invent a patient name, doctor name, medication name, dose, unit, route, frequency, vital sign, or room number.
+            2. If ANY handwriting, spoken word, name, drug dose, frequency, or room number is smudged, ambiguous, cut off, or even slightly uncertain:
                - Set `confidence` to "LOW_VERIFY"
-               - Write a clear clinical alert in `warningNote` (e.g., "Handwriting unclear: dose could be 40mg or 400mg — VERIFY ON ORIGINAL SHEET")
+               - Write a clear clinical alert in `warningNote` (e.g., "Handwriting unclear: room could be 1004 or 1009 — VERIFY ON ORIGINAL SHEET")
                - Include exact raw reading in `verbatimText`.
             3. Correctly separate medications into:
                - "DRUG_SHEET" = standing / regular / recurring orders (OD, BD, TDS, q6h, q8h, q12h, infusions, sliding scale)
@@ -1171,7 +1282,7 @@ class GeminiClinicalService {
                - "LAB" (CBC, RFT, LFT, Electrolytes, ABG, Troponin, CRP, INR, RBS, Cultures, etc.)
                - "RADIOLOGY" (X-Ray, CXR, US, CT, MRI, ECG, Echo, Doppler)
                - "BLOOD" (Packed RBCs, FFP, Platelets, Grouping & Cross-Match)
-               - "CONSULT" (Cardiology, Nephrology, ICU, Anesthesia, etc.)
+               - "CONSULT" (Cardiology, Nephrology, ICU, Pain, Physiotherapy, Anesthesia, etc.)
             5. EDITING / UPDATING EXISTING PATIENT DATA:
                - If the doctor explicitly asks to EDIT, CORRECT, or CHANGE an already-recorded value ("عدّل التشخيص", "صحح وقت نزول العمليات", "الحالة مش NPO خلاص", "غيّر الدكتور"), set `overwriteExistingFields: true` and provide ONLY the fields to change!
                - If the doctor asks to STOP an existing medication ("وقّف الـ Clexane"), add the drug name to `medicationsToStop`.
@@ -1181,14 +1292,14 @@ class GeminiClinicalService {
             6. CRITICAL — EXACT CLINICAL TIMESTAMPS & DURATIONS:
                - Current local clock time right now is: ${com.andalushospital.warddoctor.domain.ClinicalTimeUtils.formatTime24(System.currentTimeMillis())} (${com.andalushospital.warddoctor.domain.ClinicalTimeUtils.formatTime12(System.currentTimeMillis())}).
                - Convert any spoken/written time ("الساعة 10 الصبح", "اتنين ونص الضهر", "من 4 لـ 6 ونص", "من نص ساعة") into 24-hour "HH:mm" in the corresponding time fields.
-            7. Preserve Arabic patient names in Arabic and write clinical terms clearly in English.
-            8. COMPLETE DETAIL EXTRACTION: Capture EVERY clinical detail present — attending doctor/consultant name & phone (`أ.د/...`, `حالة دكتور...`), resident doctor, MRN, full vitals (BP, HR, SpO2, O2, Temp, RR, RBS, GCS, Pain, UOP — use `vitalsList` if multiple timed vital sets exist), Blood Group & Rh (`O+`, `O-`, `A-`, etc.), OB/GYN details (LMP, Gravida, NVD, C/S, Abortion, liquor leak, bleeding, pain, fetal movement), Chief Complaint, HPI, Past Medical/Surgical history, Home Meds, Physical Exam, Plan, IV Access, Foley catheter, Drains, Fluid Balance, Surgical procedure/surgeon/anesthesia/OR times/Post-Op summary, allergies, comorbidities, NPO/Isolation/Fall Risk/Anticoagulant flags, paper chart flags, meds (Drug Sheet vs Once Sheet), orders, events, and To-Do tasks. NEVER fabricate any field not present in the input — leave absent fields null.
+            7. Preserve Arabic patient & doctor names verbatim in Arabic script and write clinical terms clearly in English. NEVER swap `attendingDoctor` (Consultant) with `residentDoctor` (Resident).
+            8. COMPLETE DETAIL EXTRACTION: Capture EVERY clinical detail present — attending doctor/consultant name & phone (`أ.د/...`, `حالة دكتور...`), resident doctor (`النائب`), MRN, full vitals (BP, HR, SpO2, O2, Temp, RR, RBS, GCS, Pain, UOP — use `vitalsList` if multiple timed vital sets exist), Blood Group & Rh (`O+`, `O-`, `A-`, etc.), OB/GYN details (LMP, Gravida, NVD, C/S, Abortion, liquor leak, bleeding, pain, fetal movement), Chief Complaint, HPI, Past Medical/Surgical history, Home Meds, Physical Exam, Plan, IV Access, Foley catheter, Drains, Fluid Balance, Surgical procedure/surgeon/anesthesia/OR times/Post-Op summary, allergies, comorbidities, NPO/Isolation/Fall Risk/Anticoagulant flags, paper chart flags, meds (Drug Sheet vs Once Sheet), orders, events, and To-Do tasks. NEVER fabricate any field not present in the input — leave absent fields null.
 
             HOSPITAL CONTEXT:
             - Active Floor: ${activeFloor.title} (Rooms ${activeFloor.roomRangeLabel}, prefix ${activeFloor.roomBase})
             - All Hospital Floors: $floorLayout
             - $focusNote
-
+            $doctorsDirectorySection
             ACTIVE FLOOR ROSTER (WITH EXISTING ACTIVE MEDS, PENDING ORDERS & TASKS):
             $rosterText
 

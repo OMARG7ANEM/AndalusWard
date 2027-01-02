@@ -693,7 +693,8 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
         usedModel: String,
         prefs: WardSessionPrefs
     ) {
-        if (usedProvider == AiProvider.GEMINI && usedModel.isNotBlank() && usedModel != prefs.geminiModel && prefs.geminiApiKey.isNotBlank()) {
+        // Only auto-save if user had no model chosen yet — NEVER silently overwrite Helium/Hydrogen/Pro!
+        if (usedProvider == AiProvider.GEMINI && usedModel.isNotBlank() && prefs.geminiModel.isBlank() && prefs.geminiApiKey.isNotBlank()) {
             preferences.setProviderConfig(
                 provider = AiProvider.GEMINI,
                 apiKey = prefs.geminiApiKey,
@@ -728,7 +729,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                     activeModelLabel = prefs.slotFor(startProv).effectiveModel,
                     loadingLabel = "جاري تجهيز ${uris.size} صفحة للقراءة الطبية...",
                     thinkingText = "",
-                    stepLog = listOf("📷 تحضير ${uris.size} صورة بوضوح عالٍ"),
+                    stepLog = listOf("📷 تحضير ${uris.size} صورة بوضوح عالٍ (2048px)"),
                     outputChars = 0,
                     lastDurationSec = null,
                     canRetryLastRequest = true,
@@ -760,6 +761,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                 activeCharts = activeFloorCharts.value,
                 focusRoomNumber = focusRoomNumber,
                 doctorNote = doctorNote,
+                knownDoctors = doctors.value,
                 cachedGeminiModels = _aiState.value.availableModels,
                 preferredProviderOverride = preferredProviderOverride,
                 onProgress = ::handleStreamProgress
@@ -831,6 +833,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                 allFloors = floors.value,
                 activeCharts = activeFloorCharts.value,
                 focusRoomNumber = focusRoomNumber,
+                knownDoctors = doctors.value,
                 cachedGeminiModels = _aiState.value.availableModels,
                 preferredProviderOverride = preferredProviderOverride,
                 onProgress = ::handleStreamProgress
@@ -901,6 +904,7 @@ class WardViewModel(application: Application) : AndroidViewModel(application) {
                 allFloors = floors.value,
                 activeCharts = activeFloorCharts.value,
                 focusRoomNumber = focusRoomNumber,
+                knownDoctors = doctors.value,
                 cachedGeminiModels = _aiState.value.availableModels,
                 preferredProviderOverride = preferredProviderOverride,
                 onProgress = ::handleStreamProgress

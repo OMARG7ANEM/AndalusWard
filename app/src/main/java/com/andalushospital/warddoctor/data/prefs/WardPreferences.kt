@@ -146,7 +146,7 @@ class WardPreferences(private val context: Context) {
         val def = VitalAlertThresholds()
         val storedGeminiModel = p[Keys.GEMINI_MODEL]?.trim().orEmpty()
         val legacyBrokenDefaults = setOf(
-            "gemini-3.8-flash", "gemini-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite"
+            "gemini-3.8-flash", "gemini-3.5-flash-lite"
         )
         val resolvedGeminiModel = when {
             storedGeminiModel.isBlank() -> WardSessionPrefs.DEFAULT_GEMINI_MODEL

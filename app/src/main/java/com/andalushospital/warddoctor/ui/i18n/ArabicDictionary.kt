@@ -9,6 +9,14 @@ internal object ArabicDictionary {
     val map: Map<String, String> = buildMap {
         fun a(en: String, ar: String) { put(en.lowercase(), ar) }
 
+        // ---- Ward Sheet (paper-style home) ----
+        a("Share sheet as text", "مشاركة الورقة كنص"); a("Detailed case cards", "كروت الحالات التفصيلية")
+        a("All tasks radar", "رادار كل المهام"); a("Add to-do", "إضافة مطلوب"); a("What is needed?", "إيه المطلوب؟")
+        a("Your sheet is empty", "الورقة فاضية"); a("Admit a patient or tell the AI and the sheet fills itself.", "سجّل مريض أو قول للذكاء الاصطناعي والورقة هتتملي لوحدها.")
+        a("Follow up labs", "متابعة التحاليل"); a("Follow up oxygen", "متابعة الأكسجين"); a("Call the doctor", "الاتصال بالدكتور")
+        a("Pharmacy meds", "أدوية من الصيدلية"); a("Follow up X-ray / CT", "متابعة أشعة / مقطعية")
+        a("Report", "تبليغ"); a("Quick Index", "عرض مختصر"); a("Call Doctor", "اتصال بالدكتور")
+        a("WhatsApp / Share", "واتساب / مشاركة"); a("Copy", "نسخ"); a("Log Call", "تسجيل التبليغ")
         // ---- Navigation / global ----
         a("Floor", "الدور"); a("Vitals", "العلامات"); a("To-Do", "المهام"); a("Handover", "التسليم")
         a("Settings", "الإعدادات"); a("Settings & Customization", "الإعدادات والتخصيص")

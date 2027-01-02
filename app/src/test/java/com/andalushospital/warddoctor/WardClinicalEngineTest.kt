@@ -634,6 +634,178 @@ class WardClinicalEngineTest {
         assertTrue(u.hasSurgicalOrData)
         assertTrue(u.hasPaperFlagsData)
     }
+
+    @Test
+    fun geminiHeavyModelDetection_recognizesHeliumHydrogenCarbonAndPro() {
+        assertTrue(GeminiClinicalService.isHeavyReasoningModel("gemini-4-helium"))
+        assertTrue(GeminiClinicalService.isHeavyReasoningModel("gemini-4-hydrogen"))
+        assertTrue(GeminiClinicalService.isHeavyReasoningModel("gemini-4-carbon"))
+        assertTrue(GeminiClinicalService.isHeavyReasoningModel("gemini-pro-latest"))
+        assertTrue(GeminiClinicalService.isHeavyReasoningModel("gemini-2.5-pro"))
+        assertFalse(GeminiClinicalService.isHeavyReasoningModel("gemini-flash-latest"))
+        assertFalse(GeminiClinicalService.isHeavyReasoningModel("gemini-flash-lite-latest"))
+
+        val userModels = listOf(
+            "gemini-4-hydrogen", "gemini-4-helium", "gemini-pro-latest",
+            "gemini-flash-latest", "gemini-flash-lite-latest"
+        )
+        val proChain = GeminiClinicalService.buildFastCandidateChain("gemini-4-hydrogen", userModels, maxCandidates = 4)
+        assertEquals("gemini-4-hydrogen", proChain[0])
+        assertEquals("gemini-4-helium", proChain[1])
+        assertEquals("gemini-pro-latest", proChain[2])
+        assertEquals("gemini-flash-latest", proChain[3])
+    }
+
+    @Test
+    fun multiPageOcrMerger_combinesSameRoomAndIsolatesDifferentRooms() {
+        val page1 = com.andalushospital.warddoctor.ai.AiExtractionResult(
+            sourceMode = "PAPER_SCAN",
+            transcriptOrOcrSummary = "Page 1 handover",
+            roomUpdates = listOf(
+                com.andalushospital.warddoctor.ai.AiRoomUpdate(
+                    roomNumber = 1004,
+                    patientName = "شاهد شاكر إبراهيم",
+                    attendingDoctor = "أ.د/ مأمون سرحان",
+                    diagnosis = "Rt side Ischemic stroke",
+                    isNpo = true,
+                    tasks = listOf(com.andalushospital.warddoctor.ai.AiTaskDraft(title = "ضغطها عالي"))
+                ),
+                com.andalushospital.warddoctor.ai.AiRoomUpdate(
+                    roomNumber = 1005,
+                    patientName = "أميرة سعيد",
+                    attendingDoctor = "أ.د/ وحيد شومان",
+                    diagnosis = "Pneumonia"
+                )
+            )
+        )
+        val page2 = com.andalushospital.warddoctor.ai.AiExtractionResult(
+            sourceMode = "PAPER_SCAN",
+            transcriptOrOcrSummary = "Page 2 orders",
+            roomUpdates = listOf(
+                com.andalushospital.warddoctor.ai.AiRoomUpdate(
+                    roomNumber = 1004,
+                    vitals = com.andalushospital.warddoctor.ai.AiVitalDraft(bpSystolic = 170, bpDiastolic = 100, spo2 = 96),
+                    orders = listOf(com.andalushospital.warddoctor.ai.AiOrderDraft(category = "CONSULT", title = "مرور دكتور العلاج الطبيعي"))
+                ),
+                com.andalushospital.warddoctor.ai.AiRoomUpdate(
+                    roomNumber = 1011,
+                    patientName = "خلود محمد بدوي",
+                    attendingDoctor = "أ.د/ وحيد شومان",
+                    ivAccess = "Nasal 2L"
+                )
+            )
+        )
+
+        val merged = com.andalushospital.warddoctor.ai.ClinicalAiRouter.mergePageExtractions(listOf(page1, page2))
+        assertEquals(3, merged.roomUpdates.size)
+        val r1004 = merged.roomUpdates.first { it.roomNumber == 1004 }
+        assertEquals("شاهد شاكر إبراهيم", r1004.patientName)
+        assertEquals("أ.د/ مأمون سرحان", r1004.attendingDoctor)
+        assertEquals(170, r1004.vitals?.bpSystolic)
+        assertEquals(1, r1004.orders.size)
+        assertEquals(1, r1004.tasks.size)
+        val r1011 = merged.roomUpdates.first { it.roomNumber == 1011 }
+        assertEquals("خلود محمد بدوي", r1011.patientName)
+        assertEquals("أ.د/ وحيد شومان", r1011.attendingDoctor)
+    }
+
+    @Test
+    fun clinicalPrompt_separatesKnownConsultantsAndResidentsExplicitly() {
+        val service = GeminiClinicalService()
+        val floor = HospitalTopology.defaultAlAndalusFloors().first()
+        val prompt = service.buildClinicalExtractionPrompt(
+            mode = "PAPER_SCAN",
+            activeFloor = floor,
+            allFloors = listOf(floor),
+            activeCharts = emptyList(),
+            focusRoomNumber = null,
+            knownDoctors = listOf(
+                com.andalushospital.warddoctor.data.entity.DoctorEntity(
+                    name = "أ.د/ وحيد شومان",
+                    specialty = Specialty.INTERNAL_MEDICINE,
+                    role = com.andalushospital.warddoctor.data.model.DoctorRole.CONSULTANT
+                ),
+                com.andalushospital.warddoctor.data.entity.DoctorEntity(
+                    name = "د/ كريم عصام",
+                    specialty = Specialty.INTERNAL_MEDICINE,
+                    role = com.andalushospital.warddoctor.data.model.DoctorRole.RESIDENT
+                )
+            )
+        )
+        assertTrue(prompt.contains("KNOWN CONSULTANTS / ATTENDING DOCTORS"))
+        assertTrue(prompt.contains("أ.د/ وحيد شومان"))
+        assertTrue(prompt.contains("KNOWN RESIDENTS"))
+        assertTrue(prompt.contains("د/ كريم عصام"))
+        assertTrue(prompt.contains("NEVER in `attendingDoctor`"))
+    }
+
+    @Test
+    fun wardSheetHelpers_formatDoctorNameWithoutDuplicationAndBuildDoctorReport() {
+        assertEquals("Dr. Khaled Nasser", com.andalushospital.warddoctor.ui.screens.formatDoctorDisplayName("Dr. Khaled Nasser", isArabic = false))
+        assertEquals("أ.د/ Khaled Nasser", com.andalushospital.warddoctor.ui.screens.formatDoctorDisplayName("Dr. Khaled Nasser", isArabic = true))
+        assertEquals("أ.د/ وحيد شومان", com.andalushospital.warddoctor.ui.screens.formatDoctorDisplayName("أ.د/ وحيد شومان", isArabic = true))
+
+        val p = PatientEntity(
+            id = 1L,
+            floorNumber = 10,
+            roomNumber = 1005,
+            fullName = "أميرة سعيد",
+            age = 52,
+            specialty = Specialty.INTERNAL_MEDICINE,
+            attendingDoctorName = "أ.د/ وحيد شومان",
+            primaryDiagnosis = "Dyspnea, pneumonia"
+        )
+        val chart = PatientFullChart(
+            patient = p,
+            vitals = listOf(VitalSignEntity(patientId = 1L, bpSystolic = 130, bpDiastolic = 80, spo2 = 93)),
+            tasks = listOf(com.andalushospital.warddoctor.data.entity.WardTaskEntity(patientId = 1L, floorNumber = 10, roomNumber = 1005, title = "تابع الأكسجين"))
+        )
+        val report = com.andalushospital.warddoctor.ui.screens.buildDoctorReportText(
+            charts = listOf(chart),
+            doctorName = "أ.د/ وحيد شومان",
+            floorTitle = "الدور العاشر",
+            isArabic = true
+        )
+        assertTrue(report.contains("أ.د/ وحيد شومان"))
+        assertTrue(report.contains("1005"))
+        assertTrue(report.contains("SpO2 93%"))
+        assertTrue(report.contains("تابع الأكسجين"))
+    }
+
+    @Test
+    fun existingRoomDiffComparison_detectsChangedAddedAndSameFields() {
+        val existing = PatientFullChart(
+            patient = PatientEntity(
+                id = 5L,
+                floorNumber = 5,
+                roomNumber = 501,
+                fullName = "أحمد محمود عبد الرحمن",
+                age = 64,
+                specialty = Specialty.CARDIOLOGY,
+                attendingDoctorName = "Dr. Khaled Nasser",
+                primaryDiagnosis = "Post-ICU NSTEMI",
+                isNpo = false
+            ),
+            vitals = listOf(VitalSignEntity(patientId = 5L, bpSystolic = 168, bpDiastolic = 98, spo2 = 93))
+        )
+        val incoming = com.andalushospital.warddoctor.ai.AiRoomUpdate(
+            roomNumber = 501,
+            patientName = "أحمد محمود عبد الرحمن", // SAME
+            attendingDoctor = "أ.د/ خالد ناصر", // CHANGED script / spelling vs English
+            diagnosis = "Post-ICU NSTEMI + Pulmonary Edema", // CHANGED
+            isNpo = true, // CHANGED
+            residentDoctor = "د/ كريم عصام", // ADDED
+            vitals = com.andalushospital.warddoctor.ai.AiVitalDraft(bpSystolic = 140, bpDiastolic = 85, spo2 = 96), // CHANGED
+            tasks = listOf(com.andalushospital.warddoctor.ai.AiTaskDraft(title = "متابعة الأكسجين")) // ADDED
+        )
+        val diffs = com.andalushospital.warddoctor.ui.components.computeRoomDiffs(existing, incoming, isArabic = true)
+        assertTrue(diffs.any { it.label == "اسم المريض" && it.kind == com.andalushospital.warddoctor.ui.components.RoomDiffKind.SAME })
+        assertTrue(diffs.any { it.label == "التشخيص" && it.kind == com.andalushospital.warddoctor.ui.components.RoomDiffKind.CHANGED })
+        assertTrue(diffs.any { it.label == "صائم (NPO)" && it.kind == com.andalushospital.warddoctor.ui.components.RoomDiffKind.CHANGED })
+        assertTrue(diffs.any { it.label == "النائب" && it.kind == com.andalushospital.warddoctor.ui.components.RoomDiffKind.ADDED })
+        assertTrue(diffs.any { it.label == "العلامات الحيوية" && it.kind == com.andalushospital.warddoctor.ui.components.RoomDiffKind.CHANGED })
+        assertTrue(diffs.any { it.label == "مهمة" && it.kind == com.andalushospital.warddoctor.ui.components.RoomDiffKind.ADDED })
+    }
 }
 
 

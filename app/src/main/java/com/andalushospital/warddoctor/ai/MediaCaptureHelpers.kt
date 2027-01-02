@@ -111,7 +111,7 @@ object ImagePrepHelper {
         )
     }
 
-    fun uriToHighClarityJpeg(context: Context, uri: Uri, maxEdgePx: Int = 1440): ByteArray? {
+    fun uriToHighClarityJpeg(context: Context, uri: Uri, maxEdgePx: Int = 2048): ByteArray? {
         return runCatching {
             val exifRotation = readExifRotationDegrees(context, uri)
 
@@ -155,7 +155,7 @@ object ImagePrepHelper {
             }
 
             val out = ByteArrayOutputStream()
-            finalBitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)
+            finalBitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
             finalBitmap.recycle()
             out.toByteArray()
         }.getOrNull()

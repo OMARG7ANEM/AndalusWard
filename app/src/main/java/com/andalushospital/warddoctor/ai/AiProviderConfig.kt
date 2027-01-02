@@ -77,27 +77,27 @@ enum class AiProvider(
         benefitEn = "Free via Google AI Studio — native Vision, Voice & live Thinking. Auto-cascades across Flash models & fails over on 503 overload.",
         presetModels = listOf(
             AiModelPreset(
-                id = "gemini-flash-latest",
-                labelAr = "Gemini Flash Latest (الموصى به • سريع)",
-                labelEn = "Gemini Flash Latest (Recommended • Fast)",
-                supportsVision = true
-            ),
-            AiModelPreset(
-                id = "gemini-flash-lite-latest",
-                labelAr = "Gemini Flash-Lite (أسرع استجابة)",
-                labelEn = "Gemini Flash-Lite (Ultra Fast)",
-                supportsVision = true
-            ),
-            AiModelPreset(
-                id = "gemini-2.5-flash",
-                labelAr = "Gemini 2.5 Flash (مستقر + تفكير)",
-                labelEn = "Gemini 2.5 Flash (Stable + Thinking)",
-                supportsVision = true
-            ),
-            AiModelPreset(
                 id = "gemini-4-helium",
-                labelAr = "Gemini 4 Helium (تفكير عميق)",
-                labelEn = "Gemini 4 Helium (Deep Reasoning)",
+                labelAr = "Gemini 4 Helium (دقة عالية + تفكير)",
+                labelEn = "Gemini 4 Helium (High Accuracy + Thinking)",
+                supportsVision = true
+            ),
+            AiModelPreset(
+                id = "gemini-4-hydrogen",
+                labelAr = "Gemini 4 Hydrogen (أقوى موديل للورق)",
+                labelEn = "Gemini 4 Hydrogen (Top Reasoning & OCR)",
+                supportsVision = true
+            ),
+            AiModelPreset(
+                id = "gemini-pro-latest",
+                labelAr = "Gemini Pro Latest (أعلى دقة للأسماء)",
+                labelEn = "Gemini Pro Latest (Highest Accuracy)",
+                supportsVision = true
+            ),
+            AiModelPreset(
+                id = "gemini-flash-latest",
+                labelAr = "Gemini Flash Latest (سريع ومتوازن)",
+                labelEn = "Gemini Flash Latest (Fast & Balanced)",
                 supportsVision = true
             )
         )

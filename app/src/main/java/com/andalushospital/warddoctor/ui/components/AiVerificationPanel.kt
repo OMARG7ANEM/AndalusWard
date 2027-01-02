@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Warning
@@ -28,12 +30,15 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -387,15 +392,28 @@ fun OrganizedAiConfirmationPanel(
                     }
 
                     if (roomChecked) {
+                        // ===== EXISTING ROOM DIFF COMPARISON (BEFORE → AFTER) =====
+                        if (matchedChart != null) {
+                            ExistingRoomComparisonCard(
+                                existing = matchedChart,
+                                incoming = update,
+                                overwriteExisting = update.overwriteExistingFields,
+                                onToggleOverwrite = { ov ->
+                                    editableUpdates[idx] = update.copy(overwriteExistingFields = ov)
+                                }
+                            )
+                        }
+
                         // ===== SECTION 1: 👤 PATIENT IDENTITY, ATTENDING DOCTOR & CLINICAL STATUS =====
                         if (update.hasIdentityOrStatusData) {
+                            var editExtraIdentity by remember(idx) { mutableStateOf(false) }
                             ConfirmSectionCard(
                                 title = if (ar) "👤 بيانات المريض والدكتور والحالة" else "👤 Patient Identity, Doctors & Status",
                                 checked = isChecked("r${idx}_identity"),
                                 onCheckedChange = { setChecked("r${idx}_identity", it) },
                                 accentColor = MaterialTheme.colorScheme.primary
                             ) {
-                                // Inline-editable Patient Name & Attending Doctor (the 2 most vital fields!)
+                                // Inline-editable top clinical fields (Name, Consultant, Resident, Diagnosis!)
                                 if (!update.patientName.isNullOrBlank() || matchedChart == null) {
                                     OutlinedTextField(
                                         value = update.patientName.orEmpty(),
@@ -405,48 +423,166 @@ fun OrganizedAiConfirmationPanel(
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
-                                if (!update.attendingDoctor.isNullOrBlank() || matchedChart == null) {
+                                if (!update.attendingDoctor.isNullOrBlank() || !update.residentDoctor.isNullOrBlank() || matchedChart == null) {
                                     OutlinedTextField(
                                         value = update.attendingDoctor.orEmpty(),
                                         onValueChange = { editableUpdates[idx] = update.copy(attendingDoctor = it) },
-                                        label = { Text(if (ar) "الدكتور المعالج (الاستشاري اللي الحالة تبعه)" else "Attending Doctor / Consultant") },
+                                        label = { Text(if (ar) "الاستشاري / الطبيب المعالج (الحالة تبعه)" else "Attending / Consultant") },
                                         singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = update.residentDoctor.orEmpty(),
+                                        onValueChange = { editableUpdates[idx] = update.copy(residentDoctor = it) },
+                                        label = { Text(if (ar) "النائب (Resident)" else "Resident Doctor") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (!update.attendingDoctor.isNullOrBlank() || !update.residentDoctor.isNullOrBlank()) {
+                                        TextButton(
+                                            onClick = {
+                                                editableUpdates[idx] = update.copy(
+                                                    attendingDoctor = update.residentDoctor,
+                                                    attendingDoctorPhone = update.residentPhone,
+                                                    residentDoctor = update.attendingDoctor,
+                                                    residentPhone = update.attendingDoctorPhone
+                                                )
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                if (ar) "⇄ تبديل الاستشاري ↔ النائب" else "⇄ Swap Consultant ↔ Resident",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                                if (!update.diagnosis.isNullOrBlank() || matchedChart == null) {
+                                    OutlinedTextField(
+                                        value = update.diagnosis.orEmpty(),
+                                        onValueChange = { editableUpdates[idx] = update.copy(diagnosis = it) },
+                                        label = { Text(if (ar) "التشخيص الرئيسي" else "Primary Diagnosis") },
+                                        maxLines = 3,
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
 
-                                // Clean structured key-value rows for every remaining identity/status detail
-                                KeyValueDetailRow(if (ar) "السن والنوع" else "Age / Sex", listOfNotNull(update.age?.takeIf { it > 0 }?.let { "$it ${if (ar) "سنة" else "y"}" }, update.gender).joinToString(" • "))
-                                KeyValueDetailRow(if (ar) "رقم الملف (MRN)" else "MRN", update.mrn)
-                                KeyValueDetailRow(if (ar) "التخصص" else "Specialty", update.specialty)
-                                KeyValueDetailRow(if (ar) "تليفون الاستشاري" else "Consultant Phone", update.attendingDoctorPhone)
-                                KeyValueDetailRow(if (ar) "النائب (Sign-Under)" else "Resident", listOfNotNull(update.residentDoctor, update.residentPhone?.takeIf { it.isNotBlank() }).joinToString(" • "))
-                                KeyValueDetailRow(if (ar) "التشخيص الرئيسي" else "Diagnosis", update.diagnosis, highlight = true)
-                                KeyValueDetailRow(if (ar) "الحالة / الخطورة" else "Status / Acuity", listOfNotNull(update.careStatus, update.acuity, update.admittedTime?.let { "${if (ar) "دخول" else "Adm"} @$it" }).joinToString(" • "))
-                                KeyValueDetailRow(if (ar) "الحساسية ⚠️" else "Allergies ⚠️", update.allergies, isAlert = true)
-                                KeyValueDetailRow(if (ar) "الأمراض المزمنة" else "Comorbidities", update.comorbidities)
-                                KeyValueDetailRow(if (ar) "علامات إضافية" else "Tags", update.customTags)
-
-                                // Boolean clinical flags row
-                                val flagLabels = buildList {
-                                    if (update.isPostIcu == true) add(if (ar) "بعد العناية (Post-ICU)" else "Post-ICU")
-                                    if (update.isNpo == true) add(if (ar) "صائم (NPO)" else "NPO")
-                                    if (update.isNpo == false) add(if (ar) "مسموح بالأكل (Not NPO)" else "Not NPO")
-                                    if (update.isOnAnticoagulant == true) add(if (ar) "على مضاد تجلط" else "Anticoagulant")
-                                    if (update.isIsolation == true) add(if (ar) "عزل (Isolation)" else "Isolation")
-                                    if (update.isFallRisk == true) add(if (ar) "خطر سقوط" else "Fall Risk")
+                                // Toggleable full inline editing for Age, MRN, Specialty, Allergies, Comorbidities & Flags
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    TextButton(
+                                        onClick = { editExtraIdentity = !editExtraIdentity },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            if (editExtraIdentity) (if (ar) "إخفاء التعديل التفصيلي" else "Done Editing")
+                                            else (if (ar) "تعديل السن / التخصص / الحساسية" else "Edit Age / Spec / Flags"),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
-                                if (flagLabels.isNotEmpty()) {
+
+                                if (editExtraIdentity) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        OutlinedTextField(
+                                            value = update.age?.takeIf { it > 0 }?.toString().orEmpty(),
+                                            onValueChange = { raw ->
+                                                editableUpdates[idx] = update.copy(age = raw.filter { it.isDigit() }.take(3).toIntOrNull())
+                                            },
+                                            label = { Text(if (ar) "السن" else "Age") },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            singleLine = true,
+                                            modifier = Modifier.weight(0.7f)
+                                        )
+                                        OutlinedTextField(
+                                            value = update.mrn.orEmpty(),
+                                            onValueChange = { editableUpdates[idx] = update.copy(mrn = it.ifBlank { null }) },
+                                            label = { Text("MRN") },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1.3f)
+                                        )
+                                    }
+                                    OutlinedTextField(
+                                        value = update.specialty.orEmpty(),
+                                        onValueChange = { editableUpdates[idx] = update.copy(specialty = it.ifBlank { null }) },
+                                        label = { Text(if (ar) "التخصص" else "Specialty") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = update.allergies.orEmpty(),
+                                        onValueChange = { editableUpdates[idx] = update.copy(allergies = it.ifBlank { null }) },
+                                        label = { Text(if (ar) "الحساسية" else "Allergies") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = update.comorbidities.orEmpty(),
+                                        onValueChange = { editableUpdates[idx] = update.copy(comorbidities = it.ifBlank { null }) },
+                                        label = { Text(if (ar) "الأمراض المزمنة" else "Comorbidities") },
+                                        maxLines = 2,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        flagLabels.forEach { flag ->
-                                            ClinicalPill(flag, ClinicalPalette.watchBg, ClinicalPalette.watchFg)
+                                        FilterChip(
+                                            selected = update.isNpo == true,
+                                            onClick = { editableUpdates[idx] = update.copy(isNpo = if (update.isNpo == true) false else true) },
+                                            label = { Text("NPO") }
+                                        )
+                                        FilterChip(
+                                            selected = update.isPostIcu == true,
+                                            onClick = { editableUpdates[idx] = update.copy(isPostIcu = !(update.isPostIcu == true)) },
+                                            label = { Text("Post-ICU") }
+                                        )
+                                        FilterChip(
+                                            selected = update.isOnAnticoagulant == true,
+                                            onClick = { editableUpdates[idx] = update.copy(isOnAnticoagulant = !(update.isOnAnticoagulant == true)) },
+                                            label = { Text(if (ar) "سيولة" else "Anticoag") }
+                                        )
+                                        FilterChip(
+                                            selected = update.isIsolation == true,
+                                            onClick = { editableUpdates[idx] = update.copy(isIsolation = !(update.isIsolation == true)) },
+                                            label = { Text(if (ar) "عزل" else "Isolation") }
+                                        )
+                                    }
+                                } else {
+                                    // Clean structured key-value rows for remaining identity/status details
+                                    KeyValueDetailRow(if (ar) "السن والنوع" else "Age / Sex", listOfNotNull(update.age?.takeIf { it > 0 }?.let { "$it ${if (ar) "سنة" else "y"}" }, update.gender).joinToString(" • "))
+                                    KeyValueDetailRow(if (ar) "رقم الملف (MRN)" else "MRN", update.mrn)
+                                    KeyValueDetailRow(if (ar) "التخصص" else "Specialty", update.specialty)
+                                    KeyValueDetailRow(if (ar) "تليفون الاستشاري" else "Consultant Phone", update.attendingDoctorPhone)
+                                    KeyValueDetailRow(if (ar) "تليفون النائب" else "Resident Phone", update.residentPhone)
+                                    KeyValueDetailRow(if (ar) "الحالة / الخطورة" else "Status / Acuity", listOfNotNull(update.careStatus, update.acuity, update.admittedTime?.let { "${if (ar) "دخول" else "Adm"} @$it" }).joinToString(" • "))
+                                    KeyValueDetailRow(if (ar) "الحساسية ⚠️" else "Allergies ⚠️", update.allergies, isAlert = true)
+                                    KeyValueDetailRow(if (ar) "الأمراض المزمنة" else "Comorbidities", update.comorbidities)
+                                    KeyValueDetailRow(if (ar) "علامات إضافية" else "Tags", update.customTags)
+
+                                    val flagLabels = buildList {
+                                        if (update.isPostIcu == true) add(if (ar) "بعد العناية (Post-ICU)" else "Post-ICU")
+                                        if (update.isNpo == true) add(if (ar) "صائم (NPO)" else "NPO")
+                                        if (update.isNpo == false) add(if (ar) "مسموح بالأكل (Not NPO)" else "Not NPO")
+                                        if (update.isOnAnticoagulant == true) add(if (ar) "على مضاد تجلط" else "Anticoagulant")
+                                        if (update.isIsolation == true) add(if (ar) "عزل (Isolation)" else "Isolation")
+                                        if (update.isFallRisk == true) add(if (ar) "خطر سقوط" else "Fall Risk")
+                                    }
+                                    if (flagLabels.isNotEmpty()) {
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            flagLabels.forEach { flag ->
+                                                ClinicalPill(flag, ClinicalPalette.watchBg, ClinicalPalette.watchFg)
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
 
-                        // ===== SECTION 2: 🩺 VITALS (الفيتله — supports single OR multiple readings!) =====
+                        // ===== SECTION 2: 🩺 VITALS (الفيتله — supports editing every reading!) =====
                         val vitalsEntries = update.allVitals()
                         if (vitalsEntries.isNotEmpty()) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -456,7 +592,17 @@ fun OrganizedAiConfirmationPanel(
                                     VitalsConfirmTile(
                                         vital = v,
                                         checked = vChecked,
-                                        onCheckedChange = { setChecked("r${idx}_vital_$vIdx", it) }
+                                        onCheckedChange = { setChecked("r${idx}_vital_$vIdx", it) },
+                                        onUpdateVital = { editedVital ->
+                                            val list = update.allVitals().toMutableList()
+                                            if (vIdx < list.size) {
+                                                list[vIdx] = editedVital
+                                                editableUpdates[idx] = update.copy(
+                                                    vitals = list.firstOrNull(),
+                                                    vitalsList = list.drop(1)
+                                                )
+                                            }
+                                        }
                                     )
                                 }
                             }
@@ -507,25 +653,85 @@ fun OrganizedAiConfirmationPanel(
                             }
                         }
 
-                        // ===== SECTION 4: 🏥 HISTORY, EXAM, LINES & DRAINS =====
+                        // ===== SECTION 4: 🏥 HISTORY, EXAM, LINES & DRAINS (EDITABLE!) =====
                         if (update.hasHistoryExamOrLinesData) {
+                            var editLines by remember(idx) { mutableStateOf(false) }
                             ConfirmSectionCard(
                                 title = if (ar) "🏥 التاريخ المرضي والفحص والوصلات" else "🏥 History, Exam, Lines & Drains",
                                 checked = isChecked("r${idx}_history"),
                                 onCheckedChange = { setChecked("r${idx}_history", it) },
                                 accentColor = MaterialTheme.colorScheme.secondary
                             ) {
-                                KeyValueDetailRow(if (ar) "الشكوى الرئيسية (C/O)" else "Chief Complaint", update.chiefComplaint)
-                                KeyValueDetailRow(if (ar) "تاريخ المرض الحالي (HPI)" else "HPI", update.historyNote)
-                                KeyValueDetailRow(if (ar) "تاريخ مرضي سابق" else "Past Medical Hx", update.pastMedicalHistory)
-                                KeyValueDetailRow(if (ar) "عمليات سابقة" else "Past Surgical Hx", update.pastSurgicalHistory)
-                                KeyValueDetailRow(if (ar) "العلاج المنزلي" else "Home Medications", update.homeMedications)
-                                KeyValueDetailRow(if (ar) "الفحص الإكلينيكي (O/E)" else "Physical Exam", update.examNote)
-                                KeyValueDetailRow(if (ar) "الخطة المبدئية" else "Initial Plan", update.initialPlan)
-                                KeyValueDetailRow(if (ar) "الكانيولا / الخط الوريدي" else "IV Access", update.ivAccess)
-                                KeyValueDetailRow(if (ar) "القسطرة البولية (U.C)" else "Foley Catheter", update.foleyCatheter)
-                                KeyValueDetailRow(if (ar) "الدرنقات والأنابيب" else "Lines & Drains", update.linesDrainsNote)
-                                KeyValueDetailRow(if (ar) "توازن السوائل (I/O)" else "Fluid Balance", update.fluidBalanceNotes)
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    TextButton(
+                                        onClick = { editLines = !editLines },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            if (editLines) (if (ar) "تم التعديل" else "Done") else (if (ar) "تعديل الوصلات والملاحظات" else "Edit Lines & Notes"),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                if (editLines) {
+                                    OutlinedTextField(
+                                        value = update.ivAccess.orEmpty(),
+                                        onValueChange = { editableUpdates[idx] = update.copy(ivAccess = it.ifBlank { null }) },
+                                        label = { Text(if (ar) "الكانيولا / الخط الوريدي" else "IV Access") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = update.foleyCatheter.orEmpty(),
+                                        onValueChange = { editableUpdates[idx] = update.copy(foleyCatheter = it.ifBlank { null }) },
+                                        label = { Text(if (ar) "القسطرة البولية (U.C)" else "Foley Catheter") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = update.linesDrainsNote.orEmpty(),
+                                        onValueChange = { editableUpdates[idx] = update.copy(linesDrainsNote = it.ifBlank { null }) },
+                                        label = { Text(if (ar) "الدرنقات والأنابيب (Ryle / CVC...)" else "Lines & Drains") },
+                                        maxLines = 2,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = update.chiefComplaint.orEmpty(),
+                                        onValueChange = { editableUpdates[idx] = update.copy(chiefComplaint = it.ifBlank { null }) },
+                                        label = { Text(if (ar) "الشكوى الرئيسية" else "Chief Complaint") },
+                                        maxLines = 2,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = update.examNote.orEmpty(),
+                                        onValueChange = { editableUpdates[idx] = update.copy(examNote = it.ifBlank { null }) },
+                                        label = { Text(if (ar) "الفحص الإكلينيكي" else "Physical Exam") },
+                                        maxLines = 3,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = update.initialPlan.orEmpty(),
+                                        onValueChange = { editableUpdates[idx] = update.copy(initialPlan = it.ifBlank { null }) },
+                                        label = { Text(if (ar) "الخطة المبدئية" else "Initial Plan") },
+                                        maxLines = 3,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                } else {
+                                    KeyValueDetailRow(if (ar) "الشكوى الرئيسية (C/O)" else "Chief Complaint", update.chiefComplaint)
+                                    KeyValueDetailRow(if (ar) "تاريخ المرض الحالي (HPI)" else "HPI", update.historyNote)
+                                    KeyValueDetailRow(if (ar) "تاريخ مرضي سابق" else "Past Medical Hx", update.pastMedicalHistory)
+                                    KeyValueDetailRow(if (ar) "عمليات سابقة" else "Past Surgical Hx", update.pastSurgicalHistory)
+                                    KeyValueDetailRow(if (ar) "العلاج المنزلي" else "Home Medications", update.homeMedications)
+                                    KeyValueDetailRow(if (ar) "الفحص الإكلينيكي (O/E)" else "Physical Exam", update.examNote)
+                                    KeyValueDetailRow(if (ar) "الخطة المبدئية" else "Initial Plan", update.initialPlan)
+                                    KeyValueDetailRow(if (ar) "الكانيولا / الخط الوريدي" else "IV Access", update.ivAccess)
+                                    KeyValueDetailRow(if (ar) "القسطرة البولية (U.C)" else "Foley Catheter", update.foleyCatheter)
+                                    KeyValueDetailRow(if (ar) "الدرنقات والأنابيب" else "Lines & Drains", update.linesDrainsNote)
+                                    KeyValueDetailRow(if (ar) "توازن السوائل (I/O)" else "Fluid Balance", update.fluidBalanceNotes)
+                                }
                             }
                         }
 
@@ -574,15 +780,24 @@ fun OrganizedAiConfirmationPanel(
                             }
                         }
 
-                        // ===== SECTION 7: 💊 MEDICATIONS (INDIVIDUAL CHECKBOX PER DRUG!) =====
+                        // ===== SECTION 7: 💊 MEDICATIONS (CHECKBOX + FULL INLINE EDIT PER DRUG!) =====
                         if (update.medications.isNotEmpty()) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 SectionMiniHeader(if (ar) "💊 الأدوية (${update.medications.size})" else "💊 Medications (${update.medications.size})")
                                 update.medications.forEachIndexed { mIdx, m ->
                                     val mChecked = isChecked("r${idx}_med_$mIdx")
                                     val isOnce = m.sheetType.contains("ONCE", true)
+                                    var editingMed by remember(idx, mIdx) { mutableStateOf(false) }
+
+                                    fun updateMed(newMed: com.andalushospital.warddoctor.ai.AiMedicationDraft) {
+                                        val list = update.medications.toMutableList()
+                                        if (mIdx < list.size) {
+                                            list[mIdx] = newMed
+                                            editableUpdates[idx] = update.copy(medications = list)
+                                        }
+                                    }
+
                                     Surface(
-                                        onClick = { setChecked("r${idx}_med_$mIdx", !mChecked) },
                                         color = when {
                                             !mChecked -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.45f)
                                             m.needsVerification -> ClinicalPalette.criticalBg
@@ -592,40 +807,102 @@ fun OrganizedAiConfirmationPanel(
                                         border = if (m.needsVerification && mChecked) BorderStroke(1.dp, ClinicalPalette.criticalFg.copy(alpha = 0.5f)) else null,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.Top
-                                        ) {
-                                            Checkbox(checked = mChecked, onCheckedChange = { setChecked("r${idx}_med_$mIdx", it) })
-                                            Column(modifier = Modifier.weight(1f).padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                    ClinicalPill(
-                                                        if (isOnce) (if (ar) "ورقة Once" else "ONCE SHEET") else (if (ar) "ورقة الأدوية" else "DRUG SHEET"),
-                                                        if (isOnce) ClinicalPalette.watchBg else MaterialTheme.colorScheme.primaryContainer,
-                                                        if (isOnce) ClinicalPalette.watchFg else MaterialTheme.colorScheme.onPrimaryContainer
-                                                    )
-                                                    Text(
-                                                        "${m.drugName} ${m.dose} ${m.route} ${m.frequency}" +
-                                                            (m.givenTime?.let { " @$it" } ?: ""),
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        fontWeight = FontWeight.Bold
+                                        Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)) {
+                                            Row(verticalAlignment = Alignment.Top) {
+                                                Checkbox(checked = mChecked, onCheckedChange = { setChecked("r${idx}_med_$mIdx", it) })
+                                                Column(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clickable { setChecked("r${idx}_med_$mIdx", !mChecked) }
+                                                        .padding(top = 6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                        ClinicalPill(
+                                                            if (isOnce) (if (ar) "ورقة Once" else "ONCE SHEET") else (if (ar) "ورقة الأدوية" else "DRUG SHEET"),
+                                                            if (isOnce) ClinicalPalette.watchBg else MaterialTheme.colorScheme.primaryContainer,
+                                                            if (isOnce) ClinicalPalette.watchFg else MaterialTheme.colorScheme.onPrimaryContainer
+                                                        )
+                                                        Text(
+                                                            "${m.drugName} ${m.dose} ${m.route} ${m.frequency}" +
+                                                                (m.givenTime?.let { " @$it" } ?: ""),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                    if (m.indication.isNotBlank() || m.orderedBy.isNotBlank()) {
+                                                        Text(
+                                                            listOfNotNull(
+                                                                m.indication.takeIf { it.isNotBlank() },
+                                                                m.orderedBy.takeIf { it.isNotBlank() }?.let { "Dr: $it" }
+                                                            ).joinToString(" • "),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    if (m.verbatimText.isNotBlank()) {
+                                                        Text("\"${m.verbatimText}\"", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                    m.warningNote?.let {
+                                                        Text("⚠️ $it", style = MaterialTheme.typography.labelSmall, color = ClinicalPalette.criticalFg, fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                                IconButton(onClick = { editingMed = !editingMed }, modifier = Modifier.size(36.dp)) {
+                                                    Icon(
+                                                        if (editingMed) Icons.Default.CheckCircle else Icons.Default.Edit,
+                                                        contentDescription = "Edit",
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(18.dp)
                                                     )
                                                 }
-                                                if (m.indication.isNotBlank() || m.orderedBy.isNotBlank()) {
-                                                    Text(
-                                                        listOfNotNull(
-                                                            m.indication.takeIf { it.isNotBlank() },
-                                                            m.orderedBy.takeIf { it.isNotBlank() }?.let { "Dr: $it" }
-                                                        ).joinToString(" • "),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                            AnimatedVisibility(visible = editingMed) {
+                                                Column(
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        FilterChip(
+                                                            selected = !isOnce,
+                                                            onClick = { updateMed(m.copy(sheetType = "DRUG_SHEET")) },
+                                                            label = { Text(if (ar) "ورقة الأدوية" else "Drug Sheet") }
+                                                        )
+                                                        FilterChip(
+                                                            selected = isOnce,
+                                                            onClick = { updateMed(m.copy(sheetType = "ONCE_SHEET")) },
+                                                            label = { Text(if (ar) "ورقة Once" else "Once Sheet") }
+                                                        )
+                                                    }
+                                                    OutlinedTextField(
+                                                        value = m.drugName,
+                                                        onValueChange = { updateMed(m.copy(drugName = it)) },
+                                                        label = { Text(if (ar) "اسم الدواء" else "Drug Name") },
+                                                        singleLine = true,
+                                                        modifier = Modifier.fillMaxWidth()
                                                     )
-                                                }
-                                                if (m.verbatimText.isNotBlank()) {
-                                                    Text("\"${m.verbatimText}\"", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                }
-                                                m.warningNote?.let {
-                                                    Text("⚠️ $it", style = MaterialTheme.typography.labelSmall, color = ClinicalPalette.criticalFg, fontWeight = FontWeight.Bold)
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        OutlinedTextField(
+                                                            value = m.dose,
+                                                            onValueChange = { updateMed(m.copy(dose = it)) },
+                                                            label = { Text(if (ar) "الجرعة" else "Dose") },
+                                                            singleLine = true,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        OutlinedTextField(
+                                                            value = m.route,
+                                                            onValueChange = { updateMed(m.copy(route = it)) },
+                                                            label = { Text(if (ar) "الطريقة" else "Route") },
+                                                            singleLine = true,
+                                                            modifier = Modifier.weight(0.8f)
+                                                        )
+                                                        OutlinedTextField(
+                                                            value = m.frequency,
+                                                            onValueChange = { updateMed(m.copy(frequency = it)) },
+                                                            label = { Text(if (ar) "التكرار" else "Freq") },
+                                                            singleLine = true,
+                                                            modifier = Modifier.weight(0.9f)
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -634,12 +911,22 @@ fun OrganizedAiConfirmationPanel(
                             }
                         }
 
-                        // ===== SECTION 8: 🧪 CLINICAL ORDERS (INDIVIDUAL CHECKBOX PER ORDER!) =====
+                        // ===== SECTION 8: 🧪 CLINICAL ORDERS (CHECKBOX + FULL INLINE EDIT PER ORDER!) =====
                         if (update.orders.isNotEmpty()) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 SectionMiniHeader(if (ar) "🧪 الطلبات (تحاليل / أشعة / دم / استشارات) (${update.orders.size})" else "🧪 Clinical Orders (${update.orders.size})")
                                 update.orders.forEachIndexed { oIdx, o ->
                                     val oChecked = isChecked("r${idx}_ord_$oIdx")
+                                    var editingOrder by remember(idx, oIdx) { mutableStateOf(false) }
+
+                                    fun updateOrder(newOrd: com.andalushospital.warddoctor.ai.AiOrderDraft) {
+                                        val list = update.orders.toMutableList()
+                                        if (oIdx < list.size) {
+                                            list[oIdx] = newOrd
+                                            editableUpdates[idx] = update.copy(orders = list)
+                                        }
+                                    }
+
                                     val timeSpan = buildString {
                                         if (!o.startedTime.isNullOrBlank()) {
                                             append(" [${o.startedTime}")
@@ -650,7 +937,6 @@ fun OrganizedAiConfirmationPanel(
                                         }
                                     }
                                     Surface(
-                                        onClick = { setChecked("r${idx}_ord_$oIdx", !oChecked) },
                                         color = when {
                                             !oChecked -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.45f)
                                             o.needsVerification -> ClinicalPalette.criticalBg
@@ -659,28 +945,81 @@ fun OrganizedAiConfirmationPanel(
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Row(modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.Top) {
-                                            Checkbox(checked = oChecked, onCheckedChange = { setChecked("r${idx}_ord_$oIdx", it) })
-                                            Column(modifier = Modifier.weight(1f).padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                    ClinicalPill(
-                                                        o.category,
-                                                        MaterialTheme.colorScheme.secondaryContainer,
-                                                        MaterialTheme.colorScheme.onSecondaryContainer
-                                                    )
-                                                    if (o.urgency.equals("STAT", true) || o.urgency.equals("URGENT", true)) {
-                                                        ClinicalPill(o.urgency, ClinicalPalette.criticalBg, ClinicalPalette.criticalFg)
+                                        Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)) {
+                                            Row(verticalAlignment = Alignment.Top) {
+                                                Checkbox(checked = oChecked, onCheckedChange = { setChecked("r${idx}_ord_$oIdx", it) })
+                                                Column(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clickable { setChecked("r${idx}_ord_$oIdx", !oChecked) }
+                                                        .padding(top = 6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                        ClinicalPill(
+                                                            o.category,
+                                                            MaterialTheme.colorScheme.secondaryContainer,
+                                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                                        )
+                                                        if (o.urgency.equals("STAT", true) || o.urgency.equals("URGENT", true)) {
+                                                            ClinicalPill(o.urgency, ClinicalPalette.criticalBg, ClinicalPalette.criticalFg)
+                                                        }
+                                                        Text("${o.title}$timeSpan", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
                                                     }
-                                                    Text("${o.title}$timeSpan", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                                    if (o.details.isNotBlank()) {
+                                                        Text(o.details, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                    if (o.resultSummary.isNotBlank()) {
+                                                        Text("${if (ar) "النتيجة" else "Result"}: ${o.resultSummary}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                                                    }
+                                                    o.warningNote?.let {
+                                                        Text("⚠️ $it", style = MaterialTheme.typography.labelSmall, color = ClinicalPalette.criticalFg)
+                                                    }
                                                 }
-                                                if (o.details.isNotBlank()) {
-                                                    Text(o.details, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                IconButton(onClick = { editingOrder = !editingOrder }, modifier = Modifier.size(36.dp)) {
+                                                    Icon(
+                                                        if (editingOrder) Icons.Default.CheckCircle else Icons.Default.Edit,
+                                                        contentDescription = "Edit",
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
                                                 }
-                                                if (o.resultSummary.isNotBlank()) {
-                                                    Text("${if (ar) "النتيجة" else "Result"}: ${o.resultSummary}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-                                                }
-                                                o.warningNote?.let {
-                                                    Text("⚠️ $it", style = MaterialTheme.typography.labelSmall, color = ClinicalPalette.criticalFg)
+                                            }
+                                            AnimatedVisibility(visible = editingOrder) {
+                                                Column(
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        listOf("LAB", "RADIOLOGY", "BLOOD", "CONSULT").forEach { cat ->
+                                                            FilterChip(
+                                                                selected = o.category.equals(cat, true),
+                                                                onClick = { updateOrder(o.copy(category = cat)) },
+                                                                label = { Text(cat) }
+                                                            )
+                                                        }
+                                                    }
+                                                    OutlinedTextField(
+                                                        value = o.title,
+                                                        onValueChange = { updateOrder(o.copy(title = it)) },
+                                                        label = { Text(if (ar) "اسم الطلب" else "Order Title") },
+                                                        singleLine = true,
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    )
+                                                    OutlinedTextField(
+                                                        value = o.details,
+                                                        onValueChange = { updateOrder(o.copy(details = it)) },
+                                                        label = { Text(if (ar) "تفاصيل إضافية" else "Details") },
+                                                        maxLines = 2,
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    )
+                                                    OutlinedTextField(
+                                                        value = o.resultSummary,
+                                                        onValueChange = { updateOrder(o.copy(resultSummary = it)) },
+                                                        label = { Text(if (ar) "النتيجة (إن وُجدت)" else "Result") },
+                                                        singleLine = true,
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    )
                                                 }
                                             }
                                         }
@@ -689,12 +1028,22 @@ fun OrganizedAiConfirmationPanel(
                             }
                         }
 
-                        // ===== SECTION 9: 📞 EVENTS & DOCTOR CONTACTS =====
+                        // ===== SECTION 9: 📞 EVENTS & DOCTOR CONTACTS (EDITABLE!) =====
                         if (update.events.isNotEmpty()) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 SectionMiniHeader(if (ar) "📞 الأحداث وتبليغات الأطباء (${update.events.size})" else "📞 Events & Doctor Calls (${update.events.size})")
                                 update.events.forEachIndexed { eIdx, ev ->
                                     val eChecked = isChecked("r${idx}_ev_$eIdx")
+                                    var editingEv by remember(idx, eIdx) { mutableStateOf(false) }
+
+                                    fun updateEv(newEv: com.andalushospital.warddoctor.ai.AiEventDraft) {
+                                        val list = update.events.toMutableList()
+                                        if (eIdx < list.size) {
+                                            list[eIdx] = newEv
+                                            editableUpdates[idx] = update.copy(events = list)
+                                        }
+                                    }
+
                                     val t = buildString {
                                         if (!ev.eventTime.isNullOrBlank()) {
                                             append("[${ev.eventTime}")
@@ -703,22 +1052,63 @@ fun OrganizedAiConfirmationPanel(
                                         }
                                     }
                                     Surface(
-                                        onClick = { setChecked("r${idx}_ev_$eIdx", !eChecked) },
                                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Row(modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Checkbox(checked = eChecked, onCheckedChange = { setChecked("r${idx}_ev_$eIdx", it) })
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text("$t${ev.title}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
-                                                val sub = listOfNotNull(
-                                                    ev.contactedPerson.takeIf { it.isNotBlank() },
-                                                    ev.doctorResponse.takeIf { it.isNotBlank() },
-                                                    ev.details.takeIf { it.isNotBlank() }
-                                                ).joinToString(" — ")
-                                                if (sub.isNotBlank()) {
-                                                    Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Checkbox(checked = eChecked, onCheckedChange = { setChecked("r${idx}_ev_$eIdx", it) })
+                                                Column(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clickable { setChecked("r${idx}_ev_$eIdx", !eChecked) }
+                                                ) {
+                                                    Text("$t${ev.title}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                                    val sub = listOfNotNull(
+                                                        ev.contactedPerson.takeIf { it.isNotBlank() },
+                                                        ev.doctorResponse.takeIf { it.isNotBlank() },
+                                                        ev.details.takeIf { it.isNotBlank() }
+                                                    ).joinToString(" — ")
+                                                    if (sub.isNotBlank()) {
+                                                        Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                }
+                                                IconButton(onClick = { editingEv = !editingEv }, modifier = Modifier.size(36.dp)) {
+                                                    Icon(
+                                                        if (editingEv) Icons.Default.CheckCircle else Icons.Default.Edit,
+                                                        contentDescription = "Edit",
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                            AnimatedVisibility(visible = editingEv) {
+                                                Column(
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    OutlinedTextField(
+                                                        value = ev.title,
+                                                        onValueChange = { updateEv(ev.copy(title = it)) },
+                                                        label = { Text(if (ar) "عنوان الحدث" else "Event Title") },
+                                                        singleLine = true,
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    )
+                                                    OutlinedTextField(
+                                                        value = ev.details,
+                                                        onValueChange = { updateEv(ev.copy(details = it)) },
+                                                        label = { Text(if (ar) "التفاصيل" else "Details") },
+                                                        maxLines = 2,
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    )
+                                                    OutlinedTextField(
+                                                        value = ev.doctorResponse,
+                                                        onValueChange = { updateEv(ev.copy(doctorResponse = it)) },
+                                                        label = { Text(if (ar) "رد الدكتور" else "Doctor Response") },
+                                                        maxLines = 2,
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    )
                                                 }
                                             }
                                         }
@@ -727,33 +1117,82 @@ fun OrganizedAiConfirmationPanel(
                             }
                         }
 
-                        // ===== SECTION 10: ✅ FOLLOW-UP TO-DO TASKS =====
+                        // ===== SECTION 10: ✅ FOLLOW-UP TO-DO TASKS (EDITABLE!) =====
                         if (update.tasks.isNotEmpty()) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 SectionMiniHeader(if (ar) "✅ المهام والمتابعات (To-Do) (${update.tasks.size})" else "✅ Follow-Up Tasks (${update.tasks.size})")
                                 update.tasks.forEachIndexed { tIdx, task ->
                                     val tChecked = isChecked("r${idx}_task_$tIdx")
+                                    var editingTask by remember(idx, tIdx) { mutableStateOf(false) }
+
+                                    fun updateTask(newTask: com.andalushospital.warddoctor.ai.AiTaskDraft) {
+                                        val list = update.tasks.toMutableList()
+                                        if (tIdx < list.size) {
+                                            list[tIdx] = newTask
+                                            editableUpdates[idx] = update.copy(tasks = list)
+                                        }
+                                    }
+
                                     Surface(
-                                        onClick = { setChecked("r${idx}_task_$tIdx", !tChecked) },
                                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Row(modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Checkbox(checked = tChecked, onCheckedChange = { setChecked("r${idx}_task_$tIdx", it) })
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                    Text(
-                                                        task.title + (task.dueInMinutes?.let { " (${if (ar) "بعد $it د" else "in ${it}m"})" } ?: ""),
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        fontWeight = FontWeight.SemiBold
-                                                    )
-                                                    if (task.isUrgent) {
-                                                        ClinicalPill(if (ar) "عاجل" else "Urgent", ClinicalPalette.criticalBg, ClinicalPalette.criticalFg)
+                                        Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Checkbox(checked = tChecked, onCheckedChange = { setChecked("r${idx}_task_$tIdx", it) })
+                                                Column(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clickable { setChecked("r${idx}_task_$tIdx", !tChecked) }
+                                                ) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        Text(
+                                                            task.title + (task.dueInMinutes?.let { " (${if (ar) "بعد $it د" else "in ${it}m"})" } ?: ""),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                        if (task.isUrgent) {
+                                                            ClinicalPill(if (ar) "عاجل" else "Urgent", ClinicalPalette.criticalBg, ClinicalPalette.criticalFg)
+                                                        }
+                                                    }
+                                                    if (task.details.isNotBlank()) {
+                                                        Text(task.details, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                                     }
                                                 }
-                                                if (task.details.isNotBlank()) {
-                                                    Text(task.details, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                IconButton(onClick = { editingTask = !editingTask }, modifier = Modifier.size(36.dp)) {
+                                                    Icon(
+                                                        if (editingTask) Icons.Default.CheckCircle else Icons.Default.Edit,
+                                                        contentDescription = "Edit",
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                            AnimatedVisibility(visible = editingTask) {
+                                                Column(
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    OutlinedTextField(
+                                                        value = task.title,
+                                                        onValueChange = { updateTask(task.copy(title = it)) },
+                                                        label = { Text(if (ar) "المهمة / المطلوب" else "Task Title") },
+                                                        singleLine = true,
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    )
+                                                    OutlinedTextField(
+                                                        value = task.details,
+                                                        onValueChange = { updateTask(task.copy(details = it)) },
+                                                        label = { Text(if (ar) "تفاصيل" else "Details") },
+                                                        maxLines = 2,
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    )
+                                                    FilterChip(
+                                                        selected = task.isUrgent,
+                                                        onClick = { updateTask(task.copy(isUrgent = !task.isUrgent)) },
+                                                        label = { Text(if (ar) "عاجل (Urgent)" else "Urgent") }
+                                                    )
                                                 }
                                             }
                                         }
@@ -970,9 +1409,11 @@ private fun KeyValueDetailRow(
 private fun VitalsConfirmTile(
     vital: AiVitalDraft,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    onUpdateVital: (AiVitalDraft) -> Unit
 ) {
     val ar = L10n.isArabic
+    var editing by remember { mutableStateOf(false) }
     val pills = buildList {
         vital.recordedTime?.takeIf { it.isNotBlank() }?.let { add("🕐 $it") }
         if (vital.bpSystolic != null && vital.bpDiastolic != null) add("BP ${vital.bpSystolic}/${vital.bpDiastolic}")
@@ -990,7 +1431,6 @@ private fun VitalsConfirmTile(
     }
 
     Surface(
-        onClick = { onCheckedChange(!checked) },
         color = when {
             !checked -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.45f)
             vital.needsVerification -> ClinicalPalette.criticalBg
@@ -1004,26 +1444,130 @@ private fun VitalsConfirmTile(
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.Top) {
-            Checkbox(checked = checked, onCheckedChange = onCheckedChange)
-            Column(modifier = Modifier.weight(1f).padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    pills.forEach { metric ->
-                        ClinicalPill(
-                            text = metric,
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            contentColor = MaterialTheme.colorScheme.onSurface
-                        )
+        Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Checkbox(checked = checked, onCheckedChange = onCheckedChange)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onCheckedChange(!checked) }
+                        .padding(top = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        pills.forEach { metric ->
+                            ClinicalPill(
+                                text = metric,
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                contentColor = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                    if (!vital.urineOutputNote.isNullOrBlank()) {
+                        Text("${if (ar) "البول (UOP)" else "UOP"}: ${vital.urineOutputNote}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (!vital.notes.isNullOrBlank()) {
+                        Text("${if (ar) "ملاحظة" else "Note"}: ${vital.notes}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    vital.warningNote?.let {
+                        Text("⚠️ $it", style = MaterialTheme.typography.labelSmall, color = ClinicalPalette.criticalFg, fontWeight = FontWeight.Bold)
                     }
                 }
-                if (!vital.urineOutputNote.isNullOrBlank()) {
-                    Text("${if (ar) "البول (UOP)" else "UOP"}: ${vital.urineOutputNote}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                IconButton(onClick = { editing = !editing }, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        if (editing) Icons.Default.CheckCircle else Icons.Default.Edit,
+                        contentDescription = "Edit",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
-                if (!vital.notes.isNullOrBlank()) {
-                    Text("${if (ar) "ملاحظة" else "Note"}: ${vital.notes}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                vital.warningNote?.let {
-                    Text("⚠️ $it", style = MaterialTheme.typography.labelSmall, color = ClinicalPalette.criticalFg, fontWeight = FontWeight.Bold)
+            }
+
+            AnimatedVisibility(visible = editing) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = vital.bpSystolic?.toString().orEmpty(),
+                            onValueChange = { onUpdateVital(vital.copy(bpSystolic = it.filter(Char::isDigit).take(3).toIntOrNull())) },
+                            label = { Text("SBP") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = vital.bpDiastolic?.toString().orEmpty(),
+                            onValueChange = { onUpdateVital(vital.copy(bpDiastolic = it.filter(Char::isDigit).take(3).toIntOrNull())) },
+                            label = { Text("DBP") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = vital.heartRate?.toString().orEmpty(),
+                            onValueChange = { onUpdateVital(vital.copy(heartRate = it.filter(Char::isDigit).take(3).toIntOrNull())) },
+                            label = { Text("HR") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = vital.spo2?.toString().orEmpty(),
+                            onValueChange = { onUpdateVital(vital.copy(spo2 = it.filter(Char::isDigit).take(3).toIntOrNull())) },
+                            label = { Text("SpO2%") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = vital.temperature?.toString().orEmpty(),
+                            onValueChange = { raw ->
+                                val clean = raw.filter { it.isDigit() || it == '.' }
+                                onUpdateVital(vital.copy(temperature = clean.toFloatOrNull()))
+                            },
+                            label = { Text("Temp") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = vital.rbs?.toString().orEmpty(),
+                            onValueChange = { onUpdateVital(vital.copy(rbs = it.filter(Char::isDigit).take(3).toIntOrNull())) },
+                            label = { Text("RBS") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = vital.respiratoryRate?.toString().orEmpty(),
+                            onValueChange = { onUpdateVital(vital.copy(respiratoryRate = it.filter(Char::isDigit).take(2).toIntOrNull())) },
+                            label = { Text("RR") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = vital.gcs?.toString().orEmpty(),
+                            onValueChange = { onUpdateVital(vital.copy(gcs = it.filter(Char::isDigit).take(2).toIntOrNull())) },
+                            label = { Text("GCS") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = vital.recordedTime.orEmpty(),
+                            onValueChange = { onUpdateVital(vital.copy(recordedTime = it.ifBlank { null })) },
+                            label = { Text(if (ar) "الوقت" else "Time") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
